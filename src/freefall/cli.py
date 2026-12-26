@@ -1745,6 +1745,10 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    edge = sub.add_parser("edge-tts", help="spoken replies with Microsoft Edge TTS (no key): stdin text, stdout MP3")
+    edge.add_argument("--voice", help="an Edge voice name (default en-US-EmmaMultilingualNeural)")
+    edge.add_argument("--rate", type=int, default=0, help="speaking rate as a percent, -50 to 100")
+    edge.set_defaults(func=cmd_edge_tts)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -2127,6 +2131,12 @@ def cmd_speech_model(args):
         return 1
     print("ready", flush=True)
     return 0
+
+
+def cmd_edge_tts(args):
+    from .audio.edge_speech import cmd_edge_tts
+
+    return cmd_edge_tts(args)
 
 
 def cmd_mcp(args):

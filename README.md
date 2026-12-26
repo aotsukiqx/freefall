@@ -318,6 +318,9 @@ stt = "openai-compatible:whisper-1"       # or openai:whisper-1 at a gateway
 # Spoken replies (Speak replies > cloud, in Settings > Voice): app side.
 tts = "openai-compatible:gpt-4o-mini-tts" # default "openai:gpt-4o-mini-tts"
 tts_voice = "alloy"                        # "" or absent = the OpenAI default voice
+# No OpenAI-compatible server? Microsoft Edge TTS speaks the replies instead
+# (no key, no base URL; the reply's text goes to Microsoft):
+# tts = "edge:zh-CN-XiaoxiaoNeural"        # or plain "edge" + tts_voice
 
 [base_urls]
 openai-compatible = "http://127.0.0.1:8000"  # no /v1 is joined once; /v1 kept as is
@@ -329,6 +332,8 @@ openai = "sk-..."              # wins over OPENAI_API_KEY from the environment o
 ```
 
 For a base URL, a bare host (or any path that does not end in `/v1`) is called at `/v1/audio/transcriptions` and `/v1/audio/speech`; a URL that already ends in `/v1` is kept as is, and a gateway path (`https://gateway.example/openai/v1`) is kept whole. `openai-compatible` may run without a key (nothing is sent); it then needs a `[base_urls]` address — the app invents none. The environment overrides the file: `FREEFALL_STT`, `FREEFALL_TTS`, `FREEFALL_TTS_VOICE` and `FREEFALL_<VENDOR>_BASE_URL`.
+
+`tts = "edge:<voice>"` (or `edge` with `tts_voice`) speaks replies with Microsoft Edge TTS instead: no key and no `[base_urls]` needed. The app runs the brain's Python (`freefall edge-tts --voice <voice>`), sends the reply's text to Microsoft's Edge speech service, and plays the MP3 it returns — so the reply's text goes to Microsoft, and the app names it in its voice pages and the first-run disclosure. `tts_voice` (or `FREEFALL_TTS_VOICE`) overrides the voice after the colon; with neither, the default is `en-US-EmmaMultilingualNeural`. Common voices: `zh-CN-XiaoxiaoNeural`, `zh-CN-YunxiNeural`, `zh-CN-XiaoyiNeural`, `zh-CN-YunjianNeural`, `zh-CN-YunyangNeural`, `en-US-AriaNeural`, `en-US-GuyNeural`. If Edge TTS cannot run (no network, the brain's Python lacks the edge-tts package), replies are spoken on this Mac and the app says why.
 
 When a custom service is configured, the app's voice pages name it instead of the company: the Cloud row reads "Cloud · OpenAI-compatible (127.0.0.1:8000)" with the spec from the file, the spoken-replies note names the server replies actually go to (a loopback address is "on this Mac"), and the disclosure names a remote one as "the OpenAI-compatible server at <host>". A configured service that cannot be used (unknown vendor, no address for a keyless server, missing key) says so in those places and falls back: speech to text to this Mac's models, replies to the on-device voice. Restart the brain (quit and reopen the app) after editing the file.
 

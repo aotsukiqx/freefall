@@ -189,4 +189,53 @@ import Testing
         // applies and the UI keeps its plain "Cloud" copy.
         #expect(VoiceConfig(configText: "tts_voice = \"nova\"\n", env: [:], keychainOpenAIKey: { nil }).stt == nil)
     }
+
+    /// Item 164: `tts = "edge:<voice>"` is an always-available service with
+    /// no URL and no key; `edge` + tts_voice picks the voice there; the
+    /// voice after the colon stands only while tts_voice is unset.
+    @Test func anEdgeServiceNeedsNoURLAndNoKey() throws {
+        let spec = try #require(VoiceConfig.service("edge:zh-CN-XiaoxiaoNeural", env: [:], configText: nil))
+        #expect(spec.available && spec.vendor == .edge)
+        #expect(spec.model == "zh-CN-XiaoxiaoNeural")
+        #expect(spec.baseURL == "" && spec.key == nil)
+        let bare = try #require(VoiceConfig.service("edge", env: [:], configText: nil))
+        #expect(bare.available && bare.model == "")
+        let vc = VoiceConfig(configText: "tts = \"edge:zh-CN-XiaoxiaoNeural\"\n", env: [:], keychainOpenAIKey: { nil })
+        #expect(vc.tts?.available == true)
+    }
+
+    @Test func anEdgeEndpointCarriesTheConfiguredVoice() throws {
+        // The spec's voice stands while tts_voice is unset.
+        let fromSpec = VoiceConfig(configText: "tts = \"edge:zh-CN-XiaoxiaoNeural\"\n", env: [:], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: nil)
+        #expect(fromSpec == .edge(voice: "zh-CN-XiaoxiaoNeural"))
+        // tts_voice overrides the spec's voice (like the environment beats
+        // the file everywhere else).
+        let overridden = VoiceConfig(configText: "tts = \"edge:zh-CN-XiaoxiaoNeural\"\ntts_voice = \"zh-CN-YunxiNeural\"\n",
+                                     env: [:], keychainOpenAIKey: { nil }).speechEndpoint(openAIKey: nil)
+        #expect(overridden == .edge(voice: "zh-CN-YunxiNeural"))
+        // FREEFALL_TTS_VOICE overrides the file's tts_voice.
+        let fromEnv = VoiceConfig(configText: "tts = \"edge\"\ntts_voice = \"zh-CN-YunxiNeural\"\n",
+                                  env: ["FREEFALL_TTS_VOICE": "zh-CN-YunjianNeural"], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: nil)
+        #expect(fromEnv == .edge(voice: "zh-CN-YunjianNeural"))
+        // Plain "edge" with neither voice: edge-tts's own default.
+        let bare = VoiceConfig(configText: "tts = \"edge\"\n", env: [:], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: nil)
+        #expect(bare == .edge(voice: VoiceConfig.edgeDefaultVoice))
+        // Edge never changes stt and never touches the OpenAI fallback.
+        let vc = VoiceConfig(configText: "tts = \"edge\"\n", env: [:], keychainOpenAIKey: { "sk-test-k" })
+        #expect(vc.stt == nil)
+        #expect(VoiceConfig(configText: nil, env: [:], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: "sk-test-k") != .edge(voice: ""))
+    }
+
+    /// Edge endpoints in shapes that must not regress: the fail-closed and
+    /// OpenAI shapes stay as item 163 left them.
+    @Test func theOldEndpointShapesAreUnchanged() throws {
+        let none = VoiceConfig(configText: nil, env: [:], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: "sk-test-k")
+        #expect(none == .configured(baseURL: VoiceConfig.openAIDefaultURL, model: "gpt-4o-mini-tts",
+                                    voice: VoiceConfig.defaultVoice, key: "sk-test-k", keyless: false))
+    }
 }

@@ -92,11 +92,15 @@ public enum Disclosure {
     /// Who a speech service the app itself calls sends data to (`tts` in the
     /// brain's config file, VoiceConfig.Service): "OpenAI", "the
     /// OpenAI-compatible server at gw.example", nil for a loopback address
-    /// (nothing leaves this Mac). The same fail-closed shape as `recipient`:
-    /// an address that does not parse is named as written.
+    /// (nothing leaves this Mac), "Microsoft Edge TTS" (the reply's text
+    /// goes to Microsoft; a host check does not apply). The same fail-closed
+    /// shape as `recipient`: an address that does not parse is named as
+    /// written.
     public static func voiceRecipient(service: VoiceConfig.Service) -> String? {
         if service.unavailableReason != nil { return nil }
         switch service.vendor {
+        case .edge:
+            return "Microsoft Edge TTS"
         case .openai:
             // A custom [base_urls] openai = ... is a gateway, not the company:
             // named by its host unless it is the company's own API or loopback.

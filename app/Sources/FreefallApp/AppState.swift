@@ -314,6 +314,8 @@ final class AppState: ObservableObject {
         switch endpoint {
         case .configured(let baseURL, let model, let voice, let key, let keyless):
             return SpeechEndpoint(baseURL: baseURL, model: model, voice: voice, key: key, keyless: keyless)
+        case .edge(let voice):
+            return .edge(voice)
         }
     }
 
@@ -653,7 +655,7 @@ final class AppState: ObservableObject {
     var replyVoiceCloudTitle: String {
         guard let tts = voiceConfig().tts, tts.available,
               tts.baseURL.trimmingCharacters(in: .whitespaces) != VoiceConfig.openAIDefaultURL else { return "OpenAI" }
-        return tts.name
+        return tts.name  // "Edge TTS" for the edge vendor, "OpenAI-compatible" otherwise
     }
 
     /// The spoken-replies note under the segments. nil keeps the old OpenAI
@@ -664,7 +666,12 @@ final class AppState: ObservableObject {
     var replyVoiceCloudNote: String? {
         guard voiceEngine == .openai, let tts = voiceConfig().tts else { return nil }
         guard tts.available else {
-            return "config.toml names \(tts.vendor == .openai ? "openai" : "openai-compatible") for spoken replies, but it is not usable: \(tts.unavailableReason ?? "no reason given"). Replies are spoken on this Mac until it is fixed."
+            return "config.toml names \(tts.vendor == .edge ? "edge" : tts.vendor == .openai ? "openai" : "openai-compatible") for spoken replies, but it is not usable: \(tts.unavailableReason ?? "no reason given"). Replies are spoken on this Mac until it is fixed."
+        }
+        if tts.vendor == .edge {
+            // Edge TTS: no key and no server, the reply's text goes to
+            // Microsoft's Edge speech service with the configured voice.
+            return "Each reply's text goes to Microsoft Edge TTS (voice \(edgeVoiceName))."
         }
         let base = tts.baseURL.trimmingCharacters(in: .whitespaces)
         guard base != VoiceConfig.openAIDefaultURL, tts.host.isEmpty == false else { return nil }
@@ -680,6 +687,30 @@ final class AppState: ObservableObject {
         }
         return "Each reply's text goes to \(where_), \(key)."
     }
+
+    /// The voice the Edge endpoint speaks with (the spec's, `tts_voice`'s,
+    /// or edge-tts's default): named in the note so the user sees who gets
+    /// the text. "" when Edge is not configured.
+    var edgeVoiceName: String {
+        guard case .edge(let voice) = voiceConfig().speechEndpoint(openAIKey: nil) else { return "" }
+        return voice
+    }
+
+    /// The cloud engine is Microsoft Edge TTS (config.toml `tts = "edge:..."`):
+    /// the Settings picker shows Edge voices and no key note.
+    var isEdgeVoice: Bool {
+        voiceConfig().tts?.available == true && voiceConfig().tts?.vendor == .edge
+    }
+
+    /// The Voice picker's Edge rows: the well-known voices, with a
+    /// configured voice outside them kept (never dropped as illegal).
+    var edgeVoiceChoices: [String] {
+        let configured = edgeVoiceName
+        var out = SpeechSettings.edgeVoices
+        if !configured.isEmpty, !out.contains(configured) { out.append(configured) }
+        return out
+    }
+
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.

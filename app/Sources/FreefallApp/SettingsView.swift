@@ -411,6 +411,10 @@ struct SettingsView: View {
                     Text("Default").tag("")
                     if state.voiceEngine == .system {
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                    } else if state.isEdgeVoice {
+                        // Edge voices, plus a configured one the list misses
+                        // (never dropped as an OpenAI name).
+                        ForEach(state.edgeVoiceChoices, id: \.self) { Text($0).tag($0) }
                     } else {
                         ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
                     }
@@ -436,6 +440,10 @@ struct SettingsView: View {
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
                         : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac.")))
                     .font(T.callout).foregroundStyle(P.ink2)
+                if state.voiceEngine == .openai, state.isEdgeVoice {
+                    Text("No key needed: the reply's text goes to Microsoft Edge TTS (Microsoft) and the audio comes back. Edge cannot run? Replies are spoken on this Mac.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
         }
         .onAppear { microphoneList = state.microphones.inputDevices() }

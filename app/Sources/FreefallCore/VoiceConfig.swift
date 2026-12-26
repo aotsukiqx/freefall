@@ -23,6 +23,9 @@ public struct VoiceConfig: Equatable, Sendable {
         public enum Vendor: Equatable, Sendable {
             case openai
             case openaiCompatible
+            /// Microsoft Edge TTS: the app synthesizes through the brain's
+            /// Python (`freefall edge-tts`), no base URL, no key.
+            case edge
         }
 
         public let vendor: Vendor
@@ -43,12 +46,13 @@ public struct VoiceConfig: Equatable, Sendable {
 
         public var available: Bool { unavailableReason == nil }
 
-        /// What to call the recipient: "OpenAI", or "OpenAI-compatible"
-        /// (the UI names the host separately).
+        /// What to call the recipient: "OpenAI", "OpenAI-compatible" (the UI
+        /// names the host separately), or "Edge TTS".
         public var name: String {
             switch vendor {
             case .openai: return "OpenAI"
             case .openaiCompatible: return "OpenAI-compatible"
+            case .edge: return "Edge TTS"
             }
         }
 
@@ -72,11 +76,19 @@ public struct VoiceConfig: Equatable, Sendable {
     /// Spoken replies' cloud voice; nil = nothing configured the app can
     /// speak with (the UI keeps the OpenAI copy and its key checks).
     public let tts: Service?
-    /// The voice for `tts`: `tts_voice`, else the OpenAI default "alloy".
+    /// The voice for `tts`: `tts_voice`, else the vendor's own default
+    /// ("alloy" for OpenAI, the multilingual Emma for Edge).
     public let voice: String
+    /// The raw `tts_voice` (or FREEFALL_TTS_VOICE) value, kept so
+    /// `speechEndpoint(openAIKey:)` can tell "unset" ("", the default
+    /// voice's origin) from "set to alloy" for the Edge voice override.
+    public let ttsVoice: String
 
     public static let openAIDefaultURL = "https://api.openai.com/v1"
     public static let defaultVoice = "alloy"
+    /// edge-tts's own default voice, when neither `edge:<voice>` nor
+    /// `tts_voice` names one.
+    public static let edgeDefaultVoice = "en-US-EmmaMultilingualNeural"
 
     /// Reads `configText` (the brain's ~/.config/freefall/config.toml, as the
     /// brain reads it: the file, then FREEFALL_* environment overrides) with
@@ -100,19 +112,22 @@ public struct VoiceConfig: Equatable, Sendable {
         self.tts = setting("tts", envName: "FREEFALL_TTS").flatMap {
             Self.service($0, env: env, configText: configText, keychainOpenAIKey: keychainOpenAIKey)
         }
-        self.voice = Self.voice(setting("tts_voice", envName: "FREEFALL_TTS_VOICE") ?? "")
+        let ttsVoice = setting("tts_voice", envName: "FREEFALL_TTS_VOICE") ?? ""
+        self.ttsVoice = ttsVoice
+        self.voice = Self.voice(ttsVoice)
     }
 
-    /// The voice name for spoken replies: configured, else the default.
+    /// The voice name for spoken replies: configured, else the OpenAI
+    /// default. Edge voices are chosen per vendor at the endpoint, not here.
     public static func voice(_ configured: String) -> String {
         let v = configured.trimmingCharacters(in: .whitespaces)
         return v.isEmpty ? defaultVoice : v
     }
 
-    /// Parses `vendor:model`. Only `openai:<model>` and
-    /// `openai-compatible:<model>` are services the app can speak with; any
-    /// other spec, or one without a model, comes back unavailable. `off`,
-    /// `none` and `local` are nil: the feature is simply not configured.
+    /// Parses `vendor:model`. `openai:<model>`, `openai-compatible:<model>`
+    /// and `edge:<voice>` are services the app can speak with; any other
+    /// spec, or one without a model, comes back unavailable. `off`, `none`
+    /// and `local` are nil: the feature is simply not configured.
     public static func service(_ raw: String, env: [String: String], configText: String?,
                                keychainOpenAIKey: (() -> String?)? = nil) -> Service? {
         let spec = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,10 +137,20 @@ public struct VoiceConfig: Equatable, Sendable {
         let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts.first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
         let model = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
-        let kind: Service.Vendor = vendor == "openai-compatible" ? .openaiCompatible : .openai
+        let kind: Service.Vendor
+        switch vendor {
+        case "openai-compatible": kind = .openaiCompatible
+        case "edge": kind = .edge
+        default: kind = .openai
+        }
         func unavailable(_ why: String) -> Service {
             Service(vendor: kind, model: model, baseURL: baseURL(vendor: vendor, env: env, configText: configText) ?? "",
                     key: nil, keySource: "none", unavailableReason: why)
+        }
+        if vendor == "edge" {
+            // Always usable in itself: no URL, no key. `model` is the voice
+            // after the colon, possibly "" (plain "edge" + tts_voice).
+            return Service(vendor: .edge, model: model, baseURL: "", key: nil, keySource: "none", unavailableReason: nil)
         }
         guard vendor == "openai" || vendor == "openai-compatible" else {
             return unavailable("\(vendor.isEmpty ? spec : vendor) is not a voice service the app can use")
@@ -170,6 +195,15 @@ public struct VoiceConfig: Equatable, Sendable {
                                keyless: false)
         }
         guard cloud.available else { return .configured(baseURL: "", model: cloud.model, voice: voice, key: nil, keyless: false) }
+        if cloud.vendor == .edge {
+            // The voice after the colon stands only while tts_voice is
+            // unset (tts_voice/FREEFALL_TTS_VOICE overrides the spec, like
+            // the environment overrides the file everywhere else); both
+            // unset -> edge-tts's own default voice.
+            let fromSpec = cloud.model.isEmpty ? nil : cloud.model
+            let voice = ttsVoice.isEmpty ? (fromSpec ?? VoiceConfig.edgeDefaultVoice) : ttsVoice.trimmingCharacters(in: .whitespaces)
+            return .edge(voice: voice)
+        }
         if cloud.key == nil, cloud.vendor == .openaiCompatible {
             return .configured(baseURL: cloud.baseURL, model: cloud.model, voice: voice, key: nil, keyless: true)
         }
@@ -182,7 +216,11 @@ public struct VoiceConfig: Equatable, Sendable {
     /// What `speechEndpoint(openAIKey:)` decided; FreefallClient turns this
     /// into a `SpeechEndpoint` (FreefallCore cannot import FreefallClient).
     public enum SpeechEndpointShape: Equatable, Sendable {
+        /// The old default and every configured URL service (OpenAI and
+        /// OpenAI-compatible; a "" base URL is the fail-closed shape).
         case configured(baseURL: String, model: String, voice: String, key: String?, keyless: Bool)
+        /// Microsoft Edge TTS: no URL and no key, a voice name only.
+        case edge(voice: String)
     }
 
     /// The brain's config file text (~/.config/freefall/config.toml), or nil

@@ -163,4 +163,64 @@ struct VoiceConfigAppTests {
         session.setSpeech(SpeechSettings(enabled: true, engine: .openai), endpoint: SpeechEndpoint(key: nil))
         #expect(session.speaker is SystemSpeech)
     }
+
+    // MARK: Edge TTS (item 164)
+
+    let edgeTTS = "tts = \"edge:zh-CN-XiaoxiaoNeural\"\n"
+
+    /// The cloud title becomes "Edge TTS", the note names Microsoft with the
+    /// voice, and no OpenAI key is involved anywhere.
+    @Test func anEdgeTTSTitlesAndNotesTheMicrosoftService() throws {
+        let s = state(edgeTTS)
+        s.voiceOn = true
+        s.voiceEngine = .openai
+        #expect(s.replyVoiceCloudTitle == "Edge TTS")
+        let note = try #require(s.replyVoiceCloudNote)
+        #expect(note.contains("Microsoft Edge TTS"))
+        #expect(note.contains("voice zh-CN-XiaoxiaoNeural"))
+        #expect(!note.contains("OpenAI"))
+        #expect(!note.contains("key"))
+    }
+
+    @Test func anEdgeTTSEndpointNeedsNoKeyAndSpeaksThroughEdge() throws {
+        let s = state("tts = \"edge\"\ntts_voice = \"zh-CN-YunxiNeural\"\n")
+        s.voiceOn = true
+        s.voiceEngine = .openai
+        let e = s.speechEndpoint
+        #expect(e.edge && e.key == nil)
+        #expect(e.voice == "zh-CN-YunxiNeural")  // tts_voice beats the (absent) spec voice
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) is EdgeSpeech)
+        // The recipients list names Microsoft Edge TTS while replies are on.
+        s.provider = "Local"
+        s.model = "qwen2.5vl:7b"
+        s.voiceOn = true
+        #expect(s.recipients(includeLive: false).contains("Microsoft Edge TTS"))
+        s.voiceOn = false
+        #expect(!s.recipients(includeLive: false).contains("Microsoft Edge TTS"))
+    }
+
+    @Test func theVoicePickerShowsEdgeVoicesAndKeepsAConfiguredOne() throws {
+        let s = state("tts = \"edge:zh-CN-XiaoxiaoNeural\"\n")
+        #expect(s.isEdgeVoice)
+        let choices = s.edgeVoiceChoices
+        for name in ["zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural", "zh-CN-XiaoyiNeural", "zh-CN-YunjianNeural",
+                     "zh-CN-YunyangNeural", "en-US-AriaNeural", "en-US-GuyNeural", "en-US-EmmaMultilingualNeural"] {
+            #expect(choices.contains(name))
+        }
+        // A configured voice outside the well-known list is kept, not
+        // dropped as an OpenAI name.
+        let custom = state("tts = \"edge:de-DE-KatjaNeural\"\n")
+        #expect(custom.edgeVoiceChoices.contains("de-DE-KatjaNeural"))
+        // Without Edge the app keeps the OpenAI picker.
+        let plain = state(compatibleTTS)
+        #expect(!plain.isEdgeVoice)
+    }
+
+    @Test func anEdgeNoteWithNeitherVoiceNamesTheDefault() throws {
+        let s = state("tts = \"edge\"\n")
+        s.voiceOn = true
+        s.voiceEngine = .openai
+        let note = try #require(s.replyVoiceCloudNote)
+        #expect(note.contains(VoiceConfig.edgeDefaultVoice))
+    }
 }

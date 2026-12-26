@@ -382,6 +382,11 @@ import Testing
         // An unusable service names nothing: nothing can be sent with it.
         let broken = try #require(VoiceConfig.service("elevenlabs:tts", env: [:], configText: nil))
         #expect(Disclosure.voiceRecipient(service: broken) == nil)
+        // Edge TTS: the reply's text goes to Microsoft, always named (item 164).
+        let edge = try #require(VoiceConfig.service("edge:zh-CN-XiaoxiaoNeural", env: [:], configText: nil))
+        #expect(Disclosure.voiceRecipient(service: edge) == "Microsoft Edge TTS")
+        let edgeBare = try #require(VoiceConfig.service("edge", env: [:], configText: nil))
+        #expect(Disclosure.voiceRecipient(service: edgeBare) == "Microsoft Edge TTS")
     }
 
     @Test func deciderSpecComesFromTheEnvironmentThenTheConfigFile() {

@@ -56,6 +56,19 @@ dependencies = [
   "idna==3.20",
   "typing-extensions==4.16.0",
   "websockets==15.0.1",
+  # Cloud spoken replies without an OpenAI-compatible server (the app's
+  # `freefall edge-tts` tool, audio/edge_speech.py): Microsoft Edge TTS over
+  # the websocket, no key. aiohttp's transitive pins follow below.
+  "edge-tts==7.4.3",
+  # edge-tts's runtime dependencies, pinned: exact pins only in the brain.
+  "aiohttp==3.14.5",
+  "aiosignal==1.4.0",
+  "aiohappyeyeballs==2.7.1",
+  "frozenlist==1.8.0",
+  "multidict==7.3.0",
+  "propcache==0.5.4",
+  "yarl==1.25.1",
+  "tabulate==0.10.0",
   # Live: websockets needs this adapter when the OS selects a SOCKS proxy.
   # Its [asyncio] extra only adds async-timeout on Python < 3.11, so no extra here.
   "python-socks==3.2.2",

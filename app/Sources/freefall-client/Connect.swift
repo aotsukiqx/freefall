@@ -53,8 +53,11 @@ enum Connect {
                                  env: ProcessInfo.processInfo.environment,
                                  keychainOpenAIKey: { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] })
             let shape = vc.speechEndpoint(openAIKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"])
-            if case .configured(let baseURL, let model, let voice, let key, let keyless) = shape {
+            switch shape {
+            case .configured(let baseURL, let model, let voice, let key, let keyless):
                 cfg.speechEndpoint = SpeechEndpoint(baseURL: baseURL, model: model, voice: voice, key: key, keyless: keyless)
+            case .edge(let voice):
+                cfg.speechEndpoint = .edge(voice)
             }
         case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
         }

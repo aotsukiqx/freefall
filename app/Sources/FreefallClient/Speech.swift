@@ -41,11 +41,26 @@ public struct SpeechSettings: Equatable, Sendable {
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
+
+    /// Microsoft Edge TTS voices (the `edge:` vendor): the picker shows
+    /// these while the brain's config file names Edge; a configured voice
+    /// outside the list stays selectable (never dropped as an OpenAI name).
+    public static let edgeVoices = [
+        "zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural", "zh-CN-XiaoyiNeural", "zh-CN-YunjianNeural",
+        "zh-CN-YunyangNeural", "en-US-AriaNeural", "en-US-GuyNeural", "en-US-EmmaMultilingualNeural",
+    ]
+
+    /// `SpeechSettings.rate` 0...1 as Edge's signed prosody percent:
+    /// 0.5 -> +0% (normal), 0 -> -50%, 1 -> +100%, clamped.
+    public static func edgeRatePercent(_ rate: Double) -> Int {
+        Int(((min(1, max(0, rate)) - 0.5) * 200).rounded())
+    }
 }
 
 /// Where the cloud voice sends its requests: the company's own API by
-/// default, or the OpenAI-compatible service the brain's config file names
-/// (`tts`, `[base_urls]`, `[keys]` in ~/.config/freefall/config.toml).
+/// default, the OpenAI-compatible service the brain's config file names
+/// (`tts`, `[base_urls]`, `[keys]` in ~/.config/freefall/config.toml), or
+/// Microsoft Edge TTS (`tts = "edge:<voice>"`).
 public struct SpeechEndpoint: Equatable, Sendable {
     /// The company's own API: it always needs a key, so `speechEndpoint`
     /// builds it with `key:` and never with `keyless:`.
@@ -60,16 +75,33 @@ public struct SpeechEndpoint: Equatable, Sendable {
     /// no Authorization header is sent. Only a base URL the config file
     /// names may be keyless; the company's own API may not.
     public let keyless: Bool
+    /// Microsoft Edge TTS: the endpoint is a voice for the brain Python's
+    /// `freefall edge-tts` tool, not a URL; `baseURL`, `model` and `key`
+    /// are unused. No config file names Edge and no URL is built from it.
+    public let edge: Bool
 
     /// The key, or nil for a keyless server. Whitespace is an absent key.
     public init(baseURL: String = VoiceConfig.openAIDefaultURL, model: String = "gpt-4o-mini-tts",
                 voice: String = VoiceConfig.defaultVoice, key: String?, keyless: Bool = false) {
+        self.init(edge: false, baseURL: baseURL, model: model, voice: voice, key: key, keyless: keyless)
+    }
+
+    /// The Edge endpoint: a voice name only. Synthesis runs in the brain's
+    /// Python; no key, no URL, no Authorization anywhere.
+    public init(edge: Bool, baseURL: String = "", model: String = "edge",
+                voice: String, key: String? = nil, keyless: Bool = false) {
         self.baseURL = baseURL
         self.model = model
         self.voice = voice
+        self.edge = edge
         let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.key = (trimmed?.isEmpty ?? true) ? nil : key
         self.keyless = keyless && self.key == nil
+    }
+
+    /// The configured Edge service: a voice name only.
+    public static func edge(_ voice: String) -> SpeechEndpoint {
+        SpeechEndpoint(edge: true, voice: voice)
     }
 
     /// A configured OpenAI-compatible server that runs without a key.
@@ -95,17 +127,21 @@ public struct SpeechEndpoint: Equatable, Sendable {
 public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
     /// voice needs a key at `endpoint` (a keyless server excepted); without
-    /// one the on-device voice speaks.
+    /// one the on-device voice speaks. An Edge endpoint needs neither.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         make(s, endpoint: SpeechEndpoint(key: openAIKey()))
     }
 
     /// The engine for these settings at `endpoint`, or nil when voice is off.
     /// An endpoint with neither key nor keyless, or one that cannot name its
-    /// URL, speaks on this Mac instead.
+    /// URL, speaks on this Mac instead. Edge speaks through the brain's
+    /// Python; when the tool cannot run, the on-device voice speaks.
     public static func make(_ s: SpeechSettings, endpoint: SpeechEndpoint) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
+        if s.engine == .openai, endpoint.edge {
+            return EdgeSpeech(voice: endpoint.voice, rate: s.rate, fallback: local)
+        }
         let hasCloud = endpoint.key != nil || endpoint.keyless
         if s.engine == .openai, hasCloud, let url = endpoint.url {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? endpoint.voice
@@ -357,6 +393,234 @@ public final class OpenAISpeech: SpeechEngine {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+// MARK: - Cloud (Microsoft Edge TTS), one MP3 per line
+
+/// Spoken replies through Microsoft Edge TTS (`tts = "edge:<voice>"` in the
+/// brain's config file): the reply's text goes to the brain Python's
+/// `freefall edge-tts` tool, which streams the text to Microsoft's Edge
+/// speech service and returns the MP3. No key anywhere. The same queue
+/// semantics as `OpenAISpeech`: lines play in order, `stop()` drops the
+/// queue and kills the running synthesis, and a failed line falls back to
+/// the on-device voice (Edge cannot run: no network, no brain Python).
+public final class EdgeSpeech: SpeechEngine {
+    public let name = "edge"
+
+    /// Synthesizes `text` (UTF-8) to MP3 bytes. Replaced in tests: never a
+    /// real Process, network or audio file there. Throws when Edge TTS
+    /// cannot run; the error's words are for the client log.
+    public typealias Synthesize = @Sendable (String) async throws -> Data
+
+    /// Runs the brain Python's `freefall edge-tts --voice ... --rate ...`:
+    /// text in on stdin, MP3 out of stdout, on a background thread with a
+    /// hard timeout. The default `Synthesize`.
+    public static func brainSynthesize(command: BrainLaunch.Command, voice: String, ratePercent: Int,
+                                       timeout: TimeInterval = 30, maxBytes: Int = 16 << 20) -> Synthesize {
+        { text in
+            try await Task.detached(priority: .userInitiated) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: command.executable)
+                p.arguments = command.arguments + ["--voice", voice, "--rate", String(ratePercent)]
+                let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+                p.standardInput = stdin
+                p.standardOutput = stdout
+                p.standardError = stderr
+                // stderr drains off this thread, so a long failure message
+                // can never block stdout's read.
+                let errReader = Task.detached { stderr.fileHandleForReading.readDataToEndOfFile() }
+                try p.run()
+                try stdin.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+                try stdin.fileHandleForWriting.close()
+                let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+                let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                watchdog.cancel()
+                let stderrData = await errReader.value
+                if data.count > maxBytes { throw Error.tooLarge }
+                if p.terminationStatus != 0 {
+                    let message = String(decoding: stderrData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw Error.tool(p.terminationStatus, plainWords(message))
+                }
+                return data
+            }.value
+        }
+    }
+
+    /// The tool's stderr as a few plain words (the `error:` line the CLI
+    /// writes, or the last line): no paths, no Python detail.
+    static func plainWords(_ message: String) -> String {
+        let lines = message.split(separator: "\n").map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let chosen = lines.first(where: { $0.contains("error:") }) ?? lines.last ?? ""
+        let words = chosen.split(separator: " ").prefix(12).joined(separator: " ")
+        return words.isEmpty ? "the edge-tts tool failed" : words
+    }
+
+    public enum Error: Swift.Error {
+        case tooLarge
+        case noAudio
+        case tool(Int32, String)
+        case timeout
+        /// The line was stopped while it played; no message is logged.
+        case stopped
+    }
+
+    /// Plays whole MP3 files. Replaced in tests (no audio hardware).
+    public protocol Player: AnyObject {
+        func play(_ mp3: Data) -> Bool
+        func stop()
+        var finished: Bool { get }
+    }
+
+    /// AVAudioPlayer over the MP3 bytes: created and started on the main
+    /// thread, polled through `finished`.
+    public final class AVPlayer: Player {
+        var audio: AVAudioPlayer?
+        public init() {}
+        public func play(_ mp3: Data) -> Bool {
+            guard let a = try? AVAudioPlayer(data: mp3) else { return false }
+            a.prepareToPlay()
+            a.play()
+            audio = a
+            return true
+        }
+        public func stop() { audio?.stop(); audio = nil }
+        public var finished: Bool { audio?.isPlaying != true }
+    }
+
+    let voice: String
+    let rate: Double
+    let fallback: SpeechEngine?
+    let synthesize: Synthesize
+    let makePlayer: () -> Player
+    /// Plain-words errors (never a path), for the client log.
+    public var onError: ((String) -> Void)?
+
+    private let lock = NSLock()
+    private var queue: [String] = []
+    private var worker: Task<Void, Never>?
+    private var generation = 0
+    private var player: Player?
+
+    public convenience init(voice: String, rate: Double = 0.5, fallback: SpeechEngine? = nil,
+                            tool: (() throws -> BrainLaunch.Command)? = nil) {
+        var command: BrainLaunch.Command?
+        if let tool {
+            command = try? tool()
+        } else {
+            command = try? BrainProcess.tool(["edge-tts"])
+        }
+        if let command {
+            self.init(voice: voice, rate: rate, fallback: fallback,
+                      synthesize: Self.brainSynthesize(command: command, voice: voice,
+                                                       ratePercent: SpeechSettings.edgeRatePercent(rate)))
+        } else {
+            self.init(voice: voice, rate: rate, fallback: fallback,
+                      synthesize: { _ in throw Error.tool(1, "no brain Python for Edge TTS") })
+        }
+    }
+
+    /// The full initializer (tests): any synthesizer, any player factory.
+    public init(voice: String, rate: Double = 0.5, fallback: SpeechEngine? = nil,
+                synthesize: @escaping Synthesize, makePlayer: @escaping () -> Player = { AVPlayer() }) {
+        self.voice = voice
+        self.rate = rate
+        self.fallback = fallback
+        self.synthesize = synthesize
+        self.makePlayer = makePlayer
+    }
+
+    public func speak(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        lock.lock()
+        queue.append(String(t.prefix(4_000)))
+        let start = worker == nil
+        let gen = generation
+        if start { worker = Task { [weak self] in await self?.drain(gen) } }
+        lock.unlock()
+    }
+
+    public func stop() {
+        lock.lock()
+        generation += 1
+        queue.removeAll()
+        worker?.cancel()
+        worker = nil
+        let p = player
+        player = nil
+        lock.unlock()
+        // The player must stop on the thread that created it (main): hop
+        // over when `stop` came from another queue.
+        if Thread.isMainThread { p?.stop() } else { DispatchQueue.main.async { p?.stop() } }
+        fallback?.stop()
+    }
+
+    func next(_ gen: Int) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard gen == generation, !queue.isEmpty else {
+            if gen == generation { worker = nil }
+            return nil
+        }
+        return queue.removeFirst()
+    }
+
+    func current(_ gen: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return gen == generation && !Task.isCancelled
+    }
+
+    /// One line at a time: synthesize the whole MP3, play it to the end,
+    /// then take the next queued line. A stopped line leaves at once; a
+    /// failed line (Edge cannot run) falls back to the on-device voice.
+    func drain(_ gen: Int) async {
+        while let text = next(gen) {
+            guard current(gen) else { return }
+            do {
+                let mp3 = try await synthesize(text)
+                guard current(gen) else { return }
+                guard !mp3.isEmpty else { throw Error.noAudio }
+                try await playLine(mp3, gen)
+            } catch {
+                guard current(gen) else { return }
+                onError?("Edge TTS voice failed: \(Self.describe(error)); using the on-device voice")
+                fallback?.speak(text)
+            }
+        }
+    }
+
+    /// Hands `mp3` to a player and waits it out, on the main thread (the
+    /// player must be created and started there). Throws when the line was
+    /// stopped, so the loop moves on or leaves.
+    private func playLine(_ mp3: Data, _ gen: Int) async throws {
+        let p: Player = try await MainActor.run {
+            guard current(gen) else { throw Error.stopped }
+            let p = makePlayer()
+            lock.lock()
+            if gen == generation { player = p } else { lock.unlock(); throw Error.stopped }
+            lock.unlock()
+            _ = p.play(mp3)
+            return p
+        }
+        while !(await MainActor.run { p.finished }) {
+            guard current(gen) else { await MainActor.run { p.stop() }; return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    static func describe(_ error: Swift.Error) -> String {
+        switch error as? Error {
+        case .tooLarge: return "the audio was too large"
+        case .noAudio: return "no audio came back"
+        case .tool(_, let words): return words
+        case .timeout: return "it did not answer in time"
+        case .stopped: return "stopped"
+        case nil: return (error as? CancellationError) != nil ? "cancelled" : "error"
         }
     }
 }

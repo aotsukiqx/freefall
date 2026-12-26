@@ -52,7 +52,7 @@ extension OnboardingView {
 
     var voiceNote: String {
         if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
-        if let note = state.replyVoiceCloudNote { return note }
+        if let note = state.replyVoiceCloudNote { return note }  // "Edge TTS ..." for edge
         return state.keyIsSaved("OPENAI_API_KEY")
             ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
     }
