@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import AsyncIterator, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -19,6 +20,16 @@ API_VERSION = "2023-06-01"
 THINKING_HEADROOM = 2048
 MAX_OUTPUT_CAP = 128000
 CLAUDE_GENERATION = re.compile(r"claude-(?:[a-z]+-)?(\d+)")  # claude-haiku-5-5, claude-3-5-haiku-20241022
+# A base URL without a version path (https://gateway.example, with or without
+# a trailing "/") still reaches the Messages API: join /v1 once. URLs that
+# already name their path (…/v1, a proxy under /anthropic/v1) are kept whole,
+# so /v1 never doubles.
+def messages_url(base_url: str) -> str:
+    parts = urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    if not path or not path.endswith("/v1"):
+        path += "/v1"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", "")) + "/messages"
 
 
 def output_budget(model: str, max_tokens: int) -> int:
@@ -81,7 +92,7 @@ class AnthropicProvider:
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
-            f"{self.base_url}/messages",
+            messages_url(self.base_url),
             headers=headers,
             payload=payload,
             timing=self.timing,

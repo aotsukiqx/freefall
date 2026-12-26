@@ -566,6 +566,10 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
+**Can I put a key in the config file?** Yes: under `[keys]` in `~/.config/freefall/config.toml`, a value that is not an environment variable name is the key itself, and it wins over the environment (including the key the app injects from its Keychain) — the file is the authority. A value that reads as a variable name (`ANTHROPIC_API_KEY`) keeps naming the environment, so existing configs behave as before. A key in the file is scrubbed from every log and provider error like an environment key, and only its source (`config.toml [keys]`) is ever printed.
+
+**I put a key in the config and the app still uses its own model.** When the config names the provider together with its keys, that setup wins over the app's model choice even on another service — the app never sends your config's key. A note names the planner actually used; an explicit `--provider` on the command line still wins.
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml
@@ -573,7 +577,9 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 ollama = "http://127.0.0.1:12345/v1"
 ```
 
-Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"`. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
+Replace the example URL with your gateway URL; for a gateway on another host, use HTTPS. The key goes only to that address, and `openai-compatible:<model>` keeps its own `OPENAI_COMPATIBLE_API_KEY`. To read the key from another variable, name it under `[keys]`, for example `ollama = "OPENAI_COMPATIBLE_API_KEY"` — or write the key itself as the value. The brain Freefall.app starts gets only the keys saved in the app, which has no Ollama key field yet: use a brain you start yourself and turn off "Start the brain automatically" in Settings > Brain.
+
+For a self-hosted gateway in front of a provider, `[base_urls]` names its address: for Anthropic, a URL without a version path (`https://gateway.example`) is called at `/v1/messages`; a URL that already ends in `/v1` is kept as is (never `/v1/v1/...`). Paths a gateway needs (`https://gateway.example/anthropic/v1`) are kept too.
 
 **What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 

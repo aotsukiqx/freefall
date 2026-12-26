@@ -479,12 +479,15 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
     else:
         env = " or ".join(cfg.key_envs.get(key_vendor, [])) or f"a {key_vendor} key"
         src = cfg.api_key_source(key_vendor)
-        lines.append(
-            f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src})."
-            if src
-            else f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
-            "request to a brain started here fails."
-        )
+        if src == "config.toml [keys]":
+            lines.append(f"Selected model: {cfg.provider}. Its key comes from {src}, so it is available here.")
+        elif src:
+            lines.append(f"Selected model: {cfg.provider}. Its key {env} is available here (from ${src}).")
+        else:
+            lines.append(
+                f"Selected model: {cfg.provider}. FAIL: its key {env} is NOT set in this terminal, so every "
+                "request to a brain started here fails."
+            )
     if app_provider:
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
         if account is None:
@@ -854,7 +857,11 @@ def cmd_doctor(args) -> int:
         "deepgram",
     ):
         src = cfg.api_key_source(vendor)
-        status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        status = (
+            ("from config.toml [keys]" if src == "config.toml [keys]" else f"found in ${src}")
+            if src
+            else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
+        )
         print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
@@ -1925,9 +1932,12 @@ def serve_notes(cfg: Config) -> list[str]:
             notes.append(note)
     elif key_vendor is not None:
         src = cfg.api_key_source(key_vendor)
-        supplied = set(filter(None, (from_app or "").split(",")))
-        where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
-        notes.append(f"model {cfg.provider} uses {src}, {where}")
+        if src == "config.toml [keys]":
+            notes.append(f"model {cfg.provider} uses its key from config.toml [keys]")
+        else:
+            supplied = set(filter(None, (from_app or "").split(",")))
+            where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
+            notes.append(f"model {cfg.provider} uses {src}, {where}")
     from .audio.languages import language_name
     from .audio.local_speech import LOCAL_VENDOR
 

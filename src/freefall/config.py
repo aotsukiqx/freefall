@@ -5,9 +5,11 @@ Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
 working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED).
 
-API keys are never stored in config. Config only names the environment
-variable that holds each key, so a tool that injects keys into the environment
-works without the key touching disk.
+A `[keys]` value is either the name of an environment variable that holds the
+key (as it always was) or, when it does not look like an environment variable
+name, the key itself: config.toml is outside any repo and chmod 600, so a
+plaintext key there is a choice the file already makes. Only the source is
+ever logged, never the value.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -125,6 +128,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "reasoning_effort",
     }
 )
+
+
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -297,6 +303,10 @@ class Config:
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
 
+    # API keys named in [keys] by value (their env names live in key_envs).
+    # Never logged: public_dict drops them and redact scrubs their values.
+    key_values: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+
     # Set by load_config only (INTERNAL_FIELDS): never from a config file or
     # the environment. `named`: the settings the user chose (a config file,
     # an FREEFALL_/FREEFALL_ variable or a flag). A planner on this
@@ -307,8 +317,13 @@ class Config:
     # How the app's planner choice and the user's config met (`_app_provider`).
     provider_note: str = field(default="", repr=False, compare=False)
 
-    # ---- secrets (never stored, read from env at call time) ----
+    # ---- secrets: a key is read from the environment at call time, or set
+    # as a value in [keys] (config.toml wins over an app-injected env key) ----
     def api_key(self, vendor: str) -> str | None:
+        # Strictly the file's key: the app must not swap in its Keychain value
+        # for a vendor whose key config.toml sets by value.
+        if value := self.key_values.get(vendor):
+            return value
         for name in self.key_envs.get(vendor, []):
             value = os.environ.get(name)
             if value:
@@ -316,7 +331,10 @@ class Config:
         return None
 
     def api_key_source(self, vendor: str) -> str | None:
-        """Name of the env var that supplies the key (never the value)."""
+        """Where the key comes from: "config.toml [keys]" or the env var's
+        name (never the value)."""
+        if self.key_values.get(vendor):
+            return "config.toml [keys]"
         for name in self.key_envs.get(vendor, []):
             if os.environ.get(name):
                 return name
@@ -343,9 +361,14 @@ class Config:
         return think is True
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
-        from .redact import remember_env
+        from .redact import remember_env, remember_secret
 
-        remember_env(env_name)  # its value is scrubbed from provider errors
+        if _ENV_NAME.match(env_name):
+            remember_env(env_name)  # its value is scrubbed from provider errors
+        else:
+            remember_secret(env_name)  # a key set by value: scrub it everywhere
+            self.key_values[vendor] = env_name
+            return
         envs = self.key_envs.setdefault(vendor, [])
         if env_name in envs:
             envs.remove(env_name)
@@ -362,6 +385,7 @@ class Config:
     def public_dict(self) -> dict[str, Any]:
         """Config for logs. Contains env var names only, never values."""
         out = {f.name: getattr(self, f.name) for f in fields(self)}
+        del out["key_values"]  # plaintext keys from [keys]: the source, never the value
         out["named"] = sorted(self.named)  # JSON has no sets
         return out
 
@@ -418,6 +442,19 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
 
 
+def _resolve_key(value: str) -> str:
+    """A [keys] value that reads as an environment variable name (as every
+    config written before plaintext support did) still names a variable; a
+    value that could never be one (a real key: lowercase, "-", a prefix like
+    "sk-") is the key itself, remembered with redact so it never surfaces in
+    an error or a log."""
+    if not _ENV_NAME.match(value):
+        from .redact import remember_secret
+
+        remember_secret(value)
+    return value
+
+
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     """Set what `data` names; returns the settings it set."""
     names = {f.name for f in fields(cfg)} - INTERNAL_FIELDS
@@ -431,7 +468,7 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 raise ValueError(f"config {key!r} must be a table of strings")
             if key == "keys":
                 for vendor, env_name in value.items():
-                    cfg.set_key_env(vendor, env_name)
+                    cfg.set_key_env(vendor, _resolve_key(env_name))
             else:
                 cfg.base_urls.update(value)
         elif key == "ollama":
@@ -526,7 +563,20 @@ def _app_provider(cfg: Config, app: str, user_named: bool) -> None:
     default must not replace the model a config file names for that server.
     On another service the app's choice stays: the app told the user which
     company gets the screen, and that company must not change behind it.
-    Through OpenRouter or Vercel the service is the model's company."""
+    Through OpenRouter or Vercel the service is the model's company.
+    When the user's config sets a plaintext key for its provider (a
+    self-contained setup aimed at one company), it wins everywhere: the app's
+    choice is only a UI label, and the app never supplies that key, so
+    swapping the model would point the file's credentials at another
+    service. A key for another vendor does not count."""
+    mine = split_spec(cfg.provider)[0] in cfg.key_values
+    if user_named and mine and _service(cfg.provider) != _service(app):
+        if cfg.provider != app:
+            cfg.provider_note = (
+                f"your config file or environment names planner {cfg.provider} with its own keys, "
+                f"so it is used instead of the app's {app}"
+            )
+        return
     if user_named and _service(cfg.provider) == _service(app):
         if cfg.provider != app:
             cfg.provider_note = f"planner {cfg.provider} from your config file or environment, not the app's {app}"
