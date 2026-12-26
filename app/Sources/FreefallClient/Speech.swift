@@ -140,7 +140,11 @@ public enum Speech {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, endpoint.edge {
-            return EdgeSpeech(voice: endpoint.voice, rate: s.rate, fallback: local)
+            // The Settings picker's voice (SpeechSettings.voice) wins over
+            // the config's: any non-blank name is an Edge voice, never
+            // checked against the OpenAI list.
+            let picked = s.voice.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.trimmingCharacters(in: .whitespaces) } ?? endpoint.voice
+            return EdgeSpeech(voice: picked, rate: s.rate, fallback: local)
         }
         let hasCloud = endpoint.key != nil || endpoint.keyless
         if s.engine == .openai, hasCloud, let url = endpoint.url {
@@ -596,7 +600,8 @@ public final class EdgeSpeech: SpeechEngine {
 
     /// Hands `mp3` to a player and waits it out, on the main thread (the
     /// player must be created and started there). Throws when the line was
-    /// stopped, so the loop moves on or leaves.
+    /// stopped or the player refused the audio, so the loop falls back
+    /// instead of silently dropping the line.
     private func playLine(_ mp3: Data, _ gen: Int) async throws {
         let p: Player = try await MainActor.run {
             guard current(gen) else { throw Error.stopped }
@@ -604,7 +609,7 @@ public final class EdgeSpeech: SpeechEngine {
             lock.lock()
             if gen == generation { player = p } else { lock.unlock(); throw Error.stopped }
             lock.unlock()
-            _ = p.play(mp3)
+            guard p.play(mp3) else { throw Error.noAudio }
             return p
         }
         while !(await MainActor.run { p.finished }) {

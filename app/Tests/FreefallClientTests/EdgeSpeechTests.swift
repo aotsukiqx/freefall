@@ -14,17 +14,21 @@ import Testing
         private(set) var played: [Data] = []
         private(set) var stoppedCount = 0
         var autoFinish: Bool
+        /// true: play() records the attempt but refuses the audio, as
+        /// AVAudioPlayer(data:) does for bytes it cannot decode.
+        var refuses: Bool
         var onPlay: ((Data) -> Void)?
 
-        init(name: String = "p", autoFinish: Bool = true) {
+        init(name: String = "p", autoFinish: Bool = true, refuses: Bool = false) {
             self.name = name
             self.autoFinish = autoFinish
+            self.refuses = refuses
         }
 
         func play(_ mp3: Data) -> Bool {
             played.append(mp3)
             onPlay?(mp3)
-            return true
+            return !refuses
         }
 
         func stop() { stoppedCount += 1; autoFinish = true }
@@ -164,6 +168,44 @@ import Testing
         var message = ""
         let e = engine(synth, player: player, fallback: SystemSpeech()) { message = $0 }
         e.speak("x")
+        for _ in 0..<100 { if !message.isEmpty { break }; try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(message.contains("no audio came back"))
+        #expect(message.contains("on-device voice"))
+    }
+
+    /// The Settings picker's voice wins over the config's (fix: Speech.make
+    /// used to ignore SpeechSettings.voice on the edge branch).
+    @Test func aSettingsVoiceWinsOverTheEdgeEndpointVoice() throws {
+        let e = try #require(Speech.make(
+            SpeechSettings(enabled: true, engine: .openai, voice: "zh-CN-YunxiNeural"),
+            endpoint: .edge("zh-CN-XiaoxiaoNeural")) as? EdgeSpeech)
+        #expect(e.voice == "zh-CN-YunxiNeural")
+    }
+
+    @Test func anEmptyOrBlankSettingsVoiceFallsBackToTheEndpointVoice() throws {
+        let blank = try #require(Speech.make(
+            SpeechSettings(enabled: true, engine: .openai, voice: "   "),
+            endpoint: .edge("zh-CN-XiaoxiaoNeural")) as? EdgeSpeech)
+        #expect(blank.voice == "zh-CN-XiaoxiaoNeural")
+        let none = try #require(Speech.make(
+            SpeechSettings(enabled: true, engine: .openai),
+            endpoint: .edge("zh-CN-XiaoxiaoNeural")) as? EdgeSpeech)
+        #expect(none.voice == "zh-CN-XiaoxiaoNeural")
+    }
+
+    /// A player that refuses the audio must not drop the line silently:
+    /// onError fires and the on-device fallback speaks (fix: playLine used
+    /// to ignore Player.play's false).
+    @Test func aPlayerThatRefusesTheAudioFallsBack() async throws {
+        let synth = StubSynth()
+        let player = StubPlayer()
+        player.refuses = true
+        let local = SystemSpeech()
+        var message = ""
+        let e = EdgeSpeech(voice: "zh-CN-XiaoxiaoNeural", rate: 0.5, fallback: local,
+                           synthesize: { try await synth.call($0) }, makePlayer: { player })
+        e.onError = { message = $0 }
+        e.speak("hello")
         for _ in 0..<100 { if !message.isEmpty { break }; try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(message.contains("no audio came back"))
         #expect(message.contains("on-device voice"))
