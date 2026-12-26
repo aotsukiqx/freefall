@@ -20,6 +20,8 @@ API_VERSION = "2023-06-01"
 THINKING_HEADROOM = 2048
 MAX_OUTPUT_CAP = 128000
 CLAUDE_GENERATION = re.compile(r"claude-(?:[a-z]+-)?(\d+)")  # claude-haiku-5-5, claude-3-5-haiku-20241022
+
+
 # A base URL without a version path (https://gateway.example, with or without
 # a trailing "/") still reaches the Messages API: join /v1 once. URLs that
 # already name their path (…/v1, a proxy under /anthropic/v1) are kept whole,
