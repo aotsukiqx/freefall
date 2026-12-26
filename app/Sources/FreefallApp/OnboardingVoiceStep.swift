@@ -32,7 +32,8 @@ extension OnboardingView {
                      isOn: $state.voiceOn, hint: "Turns spoken replies on or off. Answers stay written on screen either way.")
             if state.voiceOn {
                 HStack(spacing: 12) {
-                    OBSegments(label: "Reply voice", options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, "OpenAI")],
+                    OBSegments(label: "Reply voice",
+                               options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, state.replyVoiceCloudTitle)],
                                selection: Binding(get: { state.voiceEngine }, set: { e in
                                    state.voiceEngine = e
                                    state.voiceName = ""
@@ -51,6 +52,7 @@ extension OnboardingView {
 
     var voiceNote: String {
         if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if let note = state.replyVoiceCloudNote { return note }
         return state.keyIsSaved("OPENAI_API_KEY")
             ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
     }
@@ -150,23 +152,24 @@ extension OnboardingView {
 
     var cloudRow: some View {
         let on = state.speechModel.isEmpty
+        let cloud = state.cloudSTT
         return HStack(spacing: 12) {
             Image(systemName: on ? "checkmark.circle.fill" : "cloud")
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(cloud?.title ?? "Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text(cloud?.detail ?? "No download. Your voice goes with your request, to the companies you agreed to.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                OBStatusTag(on: true, onText: "In use").obLabel("\(cloud?.title ?? "Cloud") speech to text: in use")
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                    .obControl("Use \(cloud?.title ?? "cloud") speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

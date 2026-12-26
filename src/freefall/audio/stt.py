@@ -31,6 +31,7 @@ from typing import Protocol
 import httpx
 
 from ..config import Config, split_spec
+from ..providers.anthropic import join_v1
 from ..platforms import THIS_COMPUTER
 from ..providers._http import _safe_error_text, client
 from ..redact import redact
@@ -112,8 +113,11 @@ class OpenAITranscription:
         t0 = time.perf_counter()
         data = self.form()
         self.last_request = data
+        # A base URL with no path (or a bare host) gets /v1 joined once, like
+        # the Anthropic Messages API: the OpenAI audio endpoints live under
+        # /v1/audio/... and a gateway that names its own path keeps it.
         resp = await client(self.base_url).post(
-            f"{self.base_url}/audio/transcriptions",
+            f"{join_v1(self.base_url)}/audio/transcriptions",
             headers={"authorization": f"Bearer {self._key}"} if self._key else {},
             data=data,
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
@@ -379,7 +383,7 @@ class DeepSeekTranscription:
             raise AudioTooLong("DeepSeek", seconds, self.MAX_SECONDS)
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(
-            f"{self.base_url}/v1/tools/asr",
+            f"{join_v1(self.base_url)}/tools/asr",
             headers={"authorization": f"Bearer {self._key}"},
             files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
             timeout=httpx.Timeout(30.0),

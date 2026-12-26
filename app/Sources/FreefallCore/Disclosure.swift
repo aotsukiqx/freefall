@@ -89,6 +89,30 @@ public enum Disclosure {
         return company
     }
 
+    /// Who a speech service the app itself calls sends data to (`tts` in the
+    /// brain's config file, VoiceConfig.Service): "OpenAI", "the
+    /// OpenAI-compatible server at gw.example", nil for a loopback address
+    /// (nothing leaves this Mac). The same fail-closed shape as `recipient`:
+    /// an address that does not parse is named as written.
+    public static func voiceRecipient(service: VoiceConfig.Service) -> String? {
+        if service.unavailableReason != nil { return nil }
+        switch service.vendor {
+        case .openai:
+            // A custom [base_urls] openai = ... is a gateway, not the company:
+            // named by its host unless it is the company's own API or loopback.
+            let base = service.baseURL.trimmingCharacters(in: .whitespaces)
+            guard base != VoiceConfig.openAIDefaultURL, let host = URL(string: base)?.host, !host.isEmpty else {
+                return service.name
+            }
+            return isLoopback(host: host) ? nil : "the OpenAI-compatible server at \(host)"
+        case .openaiCompatible:
+            guard let host = URL(string: service.baseURL)?.host, !host.isEmpty else {
+                return "the OpenAI-compatible server at \(service.baseURL)"
+            }
+            return isLoopback(host: host) ? nil : "the OpenAI-compatible server at \(host)"
+        }
+    }
+
     /// Who receives data while Freefall runs: the planner's company (with the
     /// model's company when a router forwards it), the Live model's (pass it
     /// only while Live is on), and OpenAI when its key is saved

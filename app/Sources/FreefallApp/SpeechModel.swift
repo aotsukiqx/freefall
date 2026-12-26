@@ -121,10 +121,13 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+                Text(state.cloudSTT?.title ?? "Cloud").tag("")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
+            }
+            if let cloud = state.cloudSTT, cloud.title != "Cloud" {
+                Text(cloud.detail).font(T.callout).foregroundStyle(P.ink2)
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }

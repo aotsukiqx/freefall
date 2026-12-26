@@ -108,6 +108,10 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        # tts/tts_voice are the app's spoken-replies service (Speech.swift);
+        # the same rule as stt: the user picks who reads the replies aloud.
+        "tts",
+        "tts_voice",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -259,6 +263,13 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" keeps the audio on this Mac
+    # Spoken replies (the app's cloud voice, Speech.swift): "openai:<model>" or
+    # "openai-compatible:<model>" from the same base_urls and [keys]. "" = the
+    # built-in default. The app reads this file for the voice; the brain does
+    # not call it.
+    tts: str = "openai:gpt-4o-mini-tts"
+    # Voice name for tts ("alloy", "nova", ...). "" = the app's default.
+    tts_voice: str = ""
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""

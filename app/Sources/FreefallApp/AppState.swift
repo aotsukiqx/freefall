@@ -289,15 +289,43 @@ final class AppState: ObservableObject {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
+    /// The cloud voice services from the brain's config file: `stt`, `tts`,
+    /// `[base_urls]` and `[keys]` in ~/.config/freefall/config.toml, with the
+    /// environment as overrides. Replaced in tests (no file or Keychain read).
+    var voiceConfig: () -> VoiceConfig = {
+        VoiceConfig(configText: AppState.readConfigText(), env: ProcessInfo.processInfo.environment,
+                    keychainOpenAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+    }
+
+    /// The brain's config file text; kept as a static so `voiceConfig`'s
+    /// default closure can read it without `self`.
+    static func readConfigText() -> String? {
+        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
+        return try? String(contentsOf: config, encoding: .utf8)
+    }
+
+    /// The cloud voice endpoint these settings speak with: the config file's
+    /// service when it is available, else the company's own API with the
+    /// Keychain key (a service without a key falls back there).
+    var speechEndpoint: SpeechEndpoint {
+        let vc = voiceConfig()
+        if let cloud = vc.tts, cloud.available, let key = cloud.key {
+            return SpeechEndpoint(baseURL: cloud.baseURL, model: cloud.model,
+                                  voice: cloud.available ? vc.voice : VoiceConfig.defaultVoice, key: key)
+        }
+        return SpeechEndpoint(key: KeychainStore.read(account: "OPENAI_API_KEY"))
+    }
+
     /// The running session keeps its engine; swap it for the new settings.
     func speechChanged() {
         session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        session?.setSpeech(speechSettings, endpoint: speechEndpoint)
     }
 
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
-    /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
+    /// this line to the configured service (OpenAI, or the OpenAI-compatible
+    /// server the config file names), and only with a key; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
@@ -305,7 +333,7 @@ final class AppState: ObservableObject {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
+        testVoice = Speech.make(s, endpoint: speechEndpoint)
         testVoice?.speak(text)
     }
 
@@ -598,6 +626,48 @@ final class AppState: ObservableObject {
     /// leaves it (`session.created.screen_local`); nil before it says so.
     @Published var brainReportsScreenLocal: Bool?
 
+    /// The cloud STT the brain's config file names (`VoiceConfig.stt`): nil
+    /// when nothing usable is configured. Feeds the Cloud row in Settings >
+    /// Voice and onboarding ("Cloud · OpenAI-compatible (host)").
+    var configuredSTT: VoiceConfig.Service? { voiceConfig().stt }
+
+    /// The Cloud row's title and detail for the configured STT: "Cloud" with
+    /// the old copy when nothing is configured (the default user never sees a
+    /// change), "Cloud · OpenAI-compatible (host · model)" with where it
+    /// comes from otherwise. A configured-but-unusable service keeps the
+    /// plain copy and names the reason.
+    var cloudSTT: (title: String, detail: String)? {
+        guard let s = configuredSTT else { return nil }
+        if let why = s.unavailableReason {
+            return ("Cloud", "config.toml names \(s.vendor == .openai ? "openai" : "openai-compatible") speech to text, but it is not usable: \(why). This Mac's models below still work.")
+        }
+        let title = "Cloud · \(s.name)" + (s.host.isEmpty ? "" : " (\(s.host))")
+        let detail = "config.toml: \(s.vendor == .openai ? "openai" : "openai-compatible"):\(s.model) at \(s.host)"
+        return (title, detail)
+    }
+
+    /// The "Reply voice" cloud segment's title: "OpenAI" for the company's
+    /// own API (unchanged default), the configured service otherwise
+    /// ("OpenAI-compatible"; the note names the host).
+    var replyVoiceCloudTitle: String {
+        guard let tts = voiceConfig().tts, tts.available,
+              tts.baseURL.trimmingCharacters(in: .whitespaces) != VoiceConfig.openAIDefaultURL else { return "OpenAI" }
+        return tts.name
+    }
+
+    /// The spoken-replies note under the segments, when the config file
+    /// changed who gets the replies; nil keeps the old OpenAI copy. A
+    /// loopback server is named as "on this Mac" (the replies stay here).
+    var replyVoiceCloudNote: String? {
+        guard voiceEngine == .openai, let tts = voiceConfig().tts, tts.available else { return nil }
+        let base = tts.baseURL.trimmingCharacters(in: .whitespaces)
+        guard base != VoiceConfig.openAIDefaultURL, tts.host.isEmpty == false else { return nil }
+        let where_ = Disclosure.isLoopback(host: tts.hostname)
+            ? "the OpenAI-compatible server on this Mac (\(tts.host))"
+            : "the OpenAI-compatible server at \(tts.host)"
+        let key = tts.key == nil ? "without a key" : "with the key from config.toml"
+        return "Each reply's text goes to \(where_), \(key)."
+    }
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
     /// company from the recipients. The setting alone never counts.
@@ -615,13 +685,22 @@ final class AppState: ObservableObject {
 
     /// Who receives data: the model's company, the Live model's (only while
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
-    /// safety check), and whoever the connected brain reported it uses.
+    /// safety check), the spoken replies' service when replies are on and the
+    /// endpoint is not on this Mac (item 163: a config file can name an
+    /// OpenAI-compatible server, which is then named by its host), and
+    /// whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+        var out = Disclosure.recipients(provider: provider, model: model,
+                                        liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+                                        openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                                        voiceLocal: voiceStaysLocal, decider: deciderSpec,
+                                        brainSpecs: brainReportsSpecs,
+                                        baseURL: { self.brainBaseURL(vendor: $0) })
+        if speechSettings.enabled, speechSettings.engine == .openai,
+           let tts = voiceConfig().tts, let name = Disclosure.voiceRecipient(service: tts), !out.contains(name) {
+            out.append(name)
+        }
+        return out
     }
 
     /// The indicator names the voice alone (`Disclosure.onlyVoiceLeaves`).
@@ -646,10 +725,7 @@ final class AppState: ObservableObject {
         return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
 
-    var brainConfigText: String? {
-        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return try? String(contentsOf: config, encoding: .utf8)
-    }
+    var brainConfigText: String? { AppState.readConfigText() }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
     /// its config file); nil for the company's own API. The onboarding key
@@ -1017,8 +1093,9 @@ final class AppState: ObservableObject {
         overlay.drawing.setVisibleToModel(drawingsVisible)
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
+        // The config file's cloud voice service (item 163); its key is read
+        // only when the cloud voice is picked and stays in this process.
+        cfg.speechEndpoint = speechEndpoint
         // Push to talk's last path: Apple's speech, on this Mac only.
         cfg.onDeviceSpeech = AppleOnDeviceSpeech()
         cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
@@ -1232,7 +1309,7 @@ final class AppState: ObservableObject {
         cfg.flyToTargets = drawOnScreen && base.flyToTargets
         cfg.speakLive = false
         cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
-        cfg.speechKey = { nil }
+        cfg.speechEndpoint = .openAI
         cfg.onDeviceSpeech = nil
         return cfg
     }

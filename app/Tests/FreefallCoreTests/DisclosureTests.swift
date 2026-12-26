@@ -364,6 +364,26 @@ import Testing
                                                       decider: "gemini-decision")))
     }
 
+    /// Item 163: the speech services a config file names are named by who
+    /// really receives them — the company's own API by its name, a custom
+    /// gateway or OpenAI-compatible server by its host, loopback by nobody.
+    @Test func voiceServicesAreNamedByWhoReceivesThem() throws {
+        let openAI = try #require(VoiceConfig.service("openai:gpt-4o-mini-tts", env: ["OPENAI_API_KEY": "k"], configText: nil))
+        #expect(Disclosure.voiceRecipient(service: openAI) == "OpenAI")
+        let gateway = try #require(VoiceConfig.service("openai:gpt-4o-mini-tts", env: [:],
+                                                       configText: "[base_urls]\nopenai = \"https://gw.example\"\n"))
+        #expect(Disclosure.voiceRecipient(service: gateway) == "the OpenAI-compatible server at gw.example")
+        let compatible = try #require(VoiceConfig.service("openai-compatible:tts", env: [:],
+                                                          configText: "[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n"))
+        #expect(Disclosure.voiceRecipient(service: compatible) == nil)  // loopback: nothing leaves
+        let remote = try #require(VoiceConfig.service("openai-compatible:tts", env: [:],
+                                                      configText: "[base_urls]\nopenai-compatible = \"https://tts.corp.example\"\n"))
+        #expect(Disclosure.voiceRecipient(service: remote) == "the OpenAI-compatible server at tts.corp.example")
+        // An unusable service names nothing: nothing can be sent with it.
+        let broken = try #require(VoiceConfig.service("elevenlabs:tts", env: [:], configText: nil))
+        #expect(Disclosure.voiceRecipient(service: broken) == nil)
+    }
+
     @Test func deciderSpecComesFromTheEnvironmentThenTheConfigFile() {
         let toml = """
             provider = "anthropic:claude-haiku-5-5"

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import FreefallCore
 
 /// Spoken replies: every `say` line is spoken as it arrives.
 ///
@@ -42,15 +43,59 @@ public struct SpeechSettings: Equatable, Sendable {
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
 }
 
+/// Where the cloud voice sends its requests: the company's own API by
+/// default, or the OpenAI-compatible service the brain's config file names
+/// (`tts`, `[base_urls]`, `[keys]` in ~/.config/freefall/config.toml).
+public struct SpeechEndpoint: Equatable, Sendable {
+    public static let openAI = SpeechEndpoint(baseURL: VoiceConfig.openAIDefaultURL, key: nil)
+
+    /// The base URL; "/audio/speech" is joined after "/v1" is normalized.
+    public let baseURL: String
+    public let model: String
+    public let voice: String
+    public let key: String?
+
+    /// nil when the key is empty after trimming (the on-device voice speaks).
+    public init(baseURL: String = VoiceConfig.openAIDefaultURL, model: String = "gpt-4o-mini-tts",
+                voice: String = VoiceConfig.defaultVoice, key: String?) {
+        self.baseURL = baseURL
+        self.model = model
+        self.voice = voice
+        self.key = key?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : key
+    }
+
+    /// "/v1" joined once, like the brain's Anthropic Messages and audio
+    /// endpoints: a base URL with no path (or a bare host) gains /v1, one
+    /// that names its own path is kept whole, so /v1 never doubles.
+    static func joinV1(_ base: String) -> String {
+        guard var c = URLComponents(string: base) else { return base }
+        var path = (c.path as String).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.hasSuffix("/") { path = String(path.dropLast()) }
+        if !path.hasSuffix("v1") { path += "v1" }
+        c.path = "/" + path
+        return c.string ?? base
+    }
+
+    public var url: URL? { URL(string: Self.joinV1(baseURL) + "/audio/speech") }
+}
+
 public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
-    /// voice needs an OpenAI key; without one the on-device voice speaks.
+    /// voice needs a key at `endpoint`; without one the on-device voice speaks.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
+        make(s, endpoint: SpeechEndpoint(key: openAIKey()))
+    }
+
+    /// The engine for these settings at `endpoint`, or nil when voice is off.
+    /// An endpoint without a key, or one that cannot name its URL, speaks on
+    /// this Mac instead.
+    public static func make(_ s: SpeechSettings, endpoint: SpeechEndpoint) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
-        if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
-            return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
+        if s.engine == .openai, let key = endpoint.key, endpoint.url != nil {
+            let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? endpoint.voice
+            return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local,
+                                endpoint: endpoint.url!, model: endpoint.model)
         }
         return local
     }
@@ -108,6 +153,8 @@ extension VoicePlayer: PCMSink {}
 
 public final class OpenAISpeech: SpeechEngine {
     public let name = "openai"
+    /// The company's own API; a config file's OpenAI-compatible service
+    /// passes another base URL to `init`.
     public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
     public static let model = "gpt-4o-mini-tts"
     /// 100 ms of PCM16 at 24 kHz: the first chunk played, and each after it.
@@ -122,6 +169,11 @@ public final class OpenAISpeech: SpeechEngine {
     let sink: PCMSink
     let fetch: Fetch
     let fallback: SpeechEngine?
+    /// The request URL: the default OpenAI endpoint, or the configured
+    /// OpenAI-compatible service's {base}/audio/speech.
+    let endpoint: URL
+    /// The model in the request body: the default, or the config's.
+    let model: String
     /// Plain-words errors (never the key), for the client log.
     public var onError: ((String) -> Void)?
 
@@ -134,24 +186,35 @@ public final class OpenAISpeech: SpeechEngine {
     private var worker: Task<Void, Never>?
     private var generation = 0
 
+    public convenience init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
+                            fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+        self.init(key: key, voice: voice, rate: rate, sink: sink, fallback: fallback, endpoint: Self.endpoint, model: Self.model,
+                  fetch: fetch)
+    }
+
+    /// A configured OpenAI-compatible service: its own base URL (with /v1
+    /// joined once before /audio/speech) and model.
     public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
-                fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+                fallback: SpeechEngine? = nil, endpoint: URL, model: String = OpenAISpeech.model,
+                fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
         self.key = key
         self.voice = voice
         // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
         self.sink = sink
         self.fallback = fallback
+        self.endpoint = endpoint
+        self.model = model
         self.fetch = fetch
     }
 
     public func request(for text: String) -> URLRequest {
-        var r = URLRequest(url: Self.endpoint)
+        var r = URLRequest(url: endpoint)
         r.httpMethod = "POST"
         r.timeoutInterval = 20
         r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["model": Self.model, "input": text, "voice": voice, "response_format": "pcm",
+        let body: [String: Any] = ["model": model, "input": text, "voice": voice, "response_format": "pcm",
                                    "speed": (speed * 100).rounded() / 100]
         r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return r

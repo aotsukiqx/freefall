@@ -26,12 +26,16 @@ CLAUDE_GENERATION = re.compile(r"claude-(?:[a-z]+-)?(\d+)")  # claude-haiku-5-5,
 # a trailing "/") still reaches the Messages API: join /v1 once. URLs that
 # already name their path (…/v1, a proxy under /anthropic/v1) are kept whole,
 # so /v1 never doubles.
-def messages_url(base_url: str) -> str:
+def join_v1(base_url: str) -> str:
     parts = urlsplit(base_url)
     path = parts.path.rstrip("/")
     if not path or not path.endswith("/v1"):
         path += "/v1"
-    return urlunsplit((parts.scheme, parts.netloc, path, "", "")) + "/messages"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def messages_url(base_url: str) -> str:
+    return join_v1(base_url) + "/messages"
 
 
 def output_budget(model: str, max_tokens: int) -> int:

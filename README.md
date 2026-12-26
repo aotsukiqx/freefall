@@ -177,14 +177,14 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
+- **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional, and a config file can point it at any OpenAI-compatible server (a local TTS). The talk shortcut (⌃Space by default) or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **The best model by default.** On first launch Freefall picks the best working model from the public benchmark ([BENCHMARKS.md](BENCHMARKS.md)), one that passed every safety check, and keeps that pick. A model you choose always wins.
 - **Sign in with ChatGPT (Mac).** One click runs the Codex sign-in and switches to your ChatGPT plan, with the usual disclosure first.
 - **Full-duplex Live voice (opt-in).** Google's gemini-live-duplex-1 listens while it talks: talk over it and its voice and running actions stop; say "stop" and the work stops. See [Live mode](#live-mode-preview).
 - **Consent before the first frame on Windows and Linux.** The client names every hosted service that gets your screen and sends nothing until you agree.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
-- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
+- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete. The cloud speech-to-text service is your choice: OpenAI, Groq, DeepSeek, Gemini, or any OpenAI-compatible server (see [Voice from the config file](#voice-from-the-config-file-custom-stt-and-spoken-replies)).
 - **Voice that stays on your Mac.** `--stt whisper-local` (Settings > Voice > "Voice stays on this Mac") turns speech into text on a local Whisper server on 127.0.0.1; other hosts, redirects and proxies are refused. See [Voice that stays on your Mac](#voice-that-stays-on-your-mac).
 - **Speak your language.** `--stt-language es` (or fr, de, pt-BR, ar, hi, zh, ja, ko, ru ...) goes to speech-to-text and tells the planner how to read you; commands stay English.
 - **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
@@ -307,6 +307,30 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 ```
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+
+### Voice from the config file (custom STT and spoken replies)
+
+Both cloud voice services read the brain's `~/.config/freefall/config.toml`, so a local or OpenAI-compatible server can take them over. `stt` names speech to text (the brain uploads your voice there); `tts` and `tts_voice` name who reads the replies aloud (the app calls it; the brain does not). A `vendor:model` spec picks the service, `[base_urls]` gives a custom address, and `[keys]` gives the key — a value that is not an environment variable name is used as the key itself, and never appears in a log or an error.
+
+```toml
+# Speech to text (Cloud in Settings > Voice / onboarding): brain side.
+stt = "openai-compatible:whisper-1"       # or openai:whisper-1 at a gateway
+# Spoken replies (Speak replies > cloud, in Settings > Voice): app side.
+tts = "openai-compatible:gpt-4o-mini-tts" # default "openai:gpt-4o-mini-tts"
+tts_voice = "alloy"                        # "" or absent = the OpenAI default voice
+
+[base_urls]
+openai-compatible = "http://127.0.0.1:8000"  # no /v1 is joined once; /v1 kept as is
+openai = "https://gateway.example"           # openai:<model> can point at a gateway too
+
+[keys]
+openai-compatible = "sk-..."   # the key itself, or the NAME of an environment variable
+openai = "sk-..."              # wins over OPENAI_API_KEY from the environment or Keychain
+```
+
+For a base URL, a bare host (or any path that does not end in `/v1`) is called at `/v1/audio/transcriptions` and `/v1/audio/speech`; a URL that already ends in `/v1` is kept as is, and a gateway path (`https://gateway.example/openai/v1`) is kept whole. `openai-compatible` may run without a key (nothing is sent); it then needs a `[base_urls]` address — the app invents none. The environment overrides the file: `FREEFALL_STT`, `FREEFALL_TTS`, `FREEFALL_TTS_VOICE` and `FREEFALL_<VENDOR>_BASE_URL`.
+
+When a custom service is configured, the app's voice pages name it instead of the company: the Cloud row reads "Cloud · OpenAI-compatible (127.0.0.1:8000)" with the spec from the file, the spoken-replies note names the server replies actually go to (a loopback address is "on this Mac"), and the disclosure names a remote one as "the OpenAI-compatible server at <host>". A configured service that cannot be used (unknown vendor, no address for a keyless server, missing key) says so in those places and falls back: speech to text to this Mac's models, replies to the on-device voice. Restart the brain (quit and reopen the app) after editing the file.
 
 If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
 
@@ -570,6 +594,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **I put a key in the config and the app still uses its own model.** When the config names the provider together with its keys, that setup wins over the app's model choice even on another service — the app never sends your config's key. A note names the planner actually used; an explicit `--provider` on the command line still wins.
 
+**Can I use a local speech service for voice?** Yes. Speech to text and spoken replies both accept `openai-compatible:<model>` with a `[base_urls]` address and an optional `[keys]` key — a local Whisper server, a local TTS, or any OpenAI-compatible gateway. The app's Voice pages read the same file and say who gets the audio; see [Voice from the config file](#voice-from-the-config-file-custom-stt-and-spoken-replies).
+
 **My Ollama-compatible endpoint requires a Bearer key.** Set `OLLAMA_API_KEY` in the environment of the process that starts the brain, and the gateway's URL in the brain's config (`~/.config/freefall/config.toml`):
 
 ```toml
@@ -581,7 +607,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 For a self-hosted gateway in front of a provider, `[base_urls]` names its address: for Anthropic, a URL without a version path (`https://gateway.example`) is called at `/v1/messages`; a URL that already ends in `/v1` is kept as is (never `/v1/v1/...`). Paths a gateway needs (`https://gateway.example/anthropic/v1`) are kept too.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold the talk shortcut (⌃Space by default) or while Live is on, and the text of the app you are using, sent to the providers you picked (for voice: the `stt`/`tts` services in the config file, named by host in the app when they are custom). See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

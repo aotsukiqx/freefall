@@ -54,8 +54,10 @@ public struct SessionConfig {
     public var sendsMicrophone = true
     /// Spoken `say` lines (Settings > Voice). nil = silent (freefall-client default).
     public var speech: SpeechSettings?
-    /// The OpenAI key for the optional cloud voice, read only when it is picked.
-    public var speechKey: () -> String? = { nil }
+    /// Where the cloud voice sends its requests (and its key, read only when
+    /// it is picked): the company's own API by default, or the
+    /// OpenAI-compatible service the brain's config file names (item 163).
+    public var speechEndpoint: SpeechEndpoint = .openAI
     /// Push to talk's last speech path (OnDeviceSpeech.swift): nil = none
     /// (freefall-client). The app passes Apple's on-device recognizer.
     public var onDeviceSpeech: OnDeviceRecognizer?
@@ -241,13 +243,19 @@ public final class ClientSession {
             return self.capturer?.bound
         }
         simulation.targetBrowser = browser
-        if let s = config.speech { setSpeech(s, key: config.speechKey) }
+        if let s = config.speech { setSpeech(s, endpoint: config.speechEndpoint) }
     }
 
     /// Swap the voice (Settings > Voice changed): stops the old one first.
     public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
+        setSpeech(settings, endpoint: SpeechEndpoint(key: key()))
+    }
+
+    /// Swap the voice at `endpoint` (a config file's OpenAI-compatible
+    /// service, or the company's own API): stops the old one first.
+    public func setSpeech(_ settings: SpeechSettings?, endpoint: SpeechEndpoint) {
         speaker?.stop()
-        speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
+        speaker = settings.flatMap { Speech.make($0, endpoint: endpoint) }
         if let cloud = speaker as? OpenAISpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }

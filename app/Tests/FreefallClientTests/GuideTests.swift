@@ -185,7 +185,7 @@ final class FakeSink: PCMSink {
             var cfg = SessionConfig()
             cfg.mode = mode
             cfg.speech = SpeechSettings(enabled: true, engine: .openai)  // the cloud voice picked, but there is no key
-            cfg.speechKey = { nil }
+            cfg.speechEndpoint = SpeechEndpoint(key: nil)
             let s = ClientSession(config: cfg)
             #expect(s.speaker is SystemSpeech, "no key: the on-device voice, mode \(mode)")
             let fake = FakeSpeech()
