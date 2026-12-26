@@ -81,13 +81,52 @@ struct VoiceConfigAppTests {
         #expect(e.url?.absoluteString == "http://127.0.0.1:8000/v1/audio/speech")
     }
 
-    @Test func withoutAUsableTTSTheEndpointFallsBackToTheCompanysAPI() {
+    /// Fail-closed: a configured tts that cannot be used never sends replies
+    /// to OpenAI behind the user's config, even with the Keychain key there.
+    @Test func withoutAUsableTTSTheEndpointFailsClosedToThisMac() throws {
         let s = state("tts = \"openai-compatible:m\"\n")  // no base URL: unusable
         s.voiceOn = true
         s.voiceEngine = .openai
         let e = s.speechEndpoint
-        #expect(e.baseURL == VoiceConfig.openAIDefaultURL)
-        #expect(e.key == nil)  // no key anywhere in this test
+        #expect(e.baseURL != VoiceConfig.openAIDefaultURL)  // not the company's API
+        #expect(e.key == nil)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) is SystemSpeech)
+        // The note says why, and says replies fall back to this Mac.
+        let note = try #require(s.replyVoiceCloudNote)
+        #expect(note.contains("not usable") && note.contains("spoken on this Mac"))
+        #expect(!note.contains("goes to OpenAI"))
+    }
+
+    /// openai with no key anywhere is the same fail-closed story.
+    @Test func anOpenAITTSWithoutAKeyFailsClosedToThisMac() {
+        let s = state("tts = \"openai:m\"\n")
+        s.voiceOn = true
+        s.voiceEngine = .openai
+        let e = s.speechEndpoint
+        #expect(e.key == nil && !e.keyless)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) is SystemSpeech)
+    }
+
+    /// A keyless openai-compatible tts goes to the cloud without a key.
+    @Test func aKeylessOpenAICompatibleTTSGoesToTheCloud() throws {
+        let s = state("tts = \"openai-compatible:m\"\n[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n")
+        s.voiceOn = true
+        s.voiceEngine = .openai
+        let e = s.speechEndpoint
+        #expect(e.keyless && e.key == nil && e.baseURL == "http://127.0.0.1:8000")
+        let engine = try #require(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) as? OpenAISpeech)
+        let req = engine.request(for: "x")
+        #expect(req.url?.absoluteString == "http://127.0.0.1:8000/v1/audio/speech")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(s.replyVoiceCloudNote?.contains("without a key") == true)
+    }
+
+    /// The note names where the key came from.
+    @Test func theNoteNamesTheKeySource() throws {
+        let env = ["MY_TTS_KEY": "sk-test-from-env"]
+        let s = state("tts = \"openai-compatible:m\"\n[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n[keys]\nopenai-compatible = \"MY_TTS_KEY\"\n", env: env)
+        s.voiceEngine = .openai
+        #expect(s.replyVoiceCloudNote?.contains("with the key from MY_TTS_KEY") == true)
     }
 
     @Test func recipientsNameTheRepliesServiceWhenRepliesAreOn() throws {

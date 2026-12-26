@@ -64,4 +64,24 @@ import Testing
         #expect(!bodyText.contains("sk-test-secret-value"))
         #expect(req.url?.query == nil)
     }
+
+    /// A keyless OpenAI-compatible server really goes to the cloud: no
+    /// Authorization header, the configured model and voice in the body.
+    @Test func aKeylessEndpointSpeaksWithNoAuthorizationHeader() throws {
+        let e = SpeechEndpoint.keyless("http://127.0.0.1:8000", model: "kokoro-tts", voice: "af_heart")
+        #expect(e.key == nil && e.keyless)
+        let engine = try #require(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) as? OpenAISpeech)
+        let req = engine.request(for: "hello")
+        #expect(req.url?.absoluteString == "http://127.0.0.1:8000/v1/audio/speech")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == nil)
+        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
+        #expect(body?["model"] as? String == "kokoro-tts" && body?["voice"] as? String == "af_heart")
+    }
+
+    /// The company's API still needs a key: no key, no keyless -> on-device.
+    @Test func anEndpointWithNeitherKeyNorKeylessFallsBackToTheMac() {
+        let e = SpeechEndpoint(baseURL: "http://127.0.0.1:8000", model: "m", voice: "alloy", key: nil)
+        #expect(!e.keyless && e.key == nil)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), endpoint: e) is SystemSpeech)
+    }
 }

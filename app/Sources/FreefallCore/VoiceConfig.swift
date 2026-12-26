@@ -156,18 +156,54 @@ public struct VoiceConfig: Equatable, Sendable {
         return vendor == "openai" ? openAIDefaultURL : nil
     }
 
+    /// The endpoint the app speaks replies with, from this config: nothing
+    /// configured -> the company's own API with the key `openAIKey` gives
+    /// (the old behaviour); a configured service used as named, an
+    /// OpenAI-compatible server without a key keyless; a configured service
+    /// that cannot be used -> a base URL that cannot build ("" -> no URL),
+    /// which speaks on this Mac (fail-closed: never OpenAI behind the
+    /// user's config).
+    public func speechEndpoint(openAIKey: String?) -> SpeechEndpointShape {
+        guard let cloud = tts else {
+            return .configured(baseURL: VoiceConfig.openAIDefaultURL, model: "gpt-4o-mini-tts", voice: voice,
+                               key: openAIKey.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 },
+                               keyless: false)
+        }
+        guard cloud.available else { return .configured(baseURL: "", model: cloud.model, voice: voice, key: nil, keyless: false) }
+        if cloud.key == nil, cloud.vendor == .openaiCompatible {
+            return .configured(baseURL: cloud.baseURL, model: cloud.model, voice: voice, key: nil, keyless: true)
+        }
+        guard let key = cloud.key else {
+            return .configured(baseURL: "", model: cloud.model, voice: voice, key: nil, keyless: false)
+        }
+        return .configured(baseURL: cloud.baseURL, model: cloud.model, voice: voice, key: key, keyless: false)
+    }
+
+    /// What `speechEndpoint(openAIKey:)` decided; FreefallClient turns this
+    /// into a `SpeechEndpoint` (FreefallCore cannot import FreefallClient).
+    public enum SpeechEndpointShape: Equatable, Sendable {
+        case configured(baseURL: String, model: String, voice: String, key: String?, keyless: Bool)
+    }
+
+    /// The brain's config file text (~/.config/freefall/config.toml), or nil
+    /// when it cannot be read; what `VoiceConfig(configText:)` gets by default.
+    public static func defaultConfigText() -> String? {
+        let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
+        return try? String(contentsOf: config, encoding: .utf8)
+    }
+
     /// The key for `vendor`: a `[keys]` value (the key itself, or the name of
     /// the environment variable that holds it), then the vendor's usual
     /// variables, then the Keychain for OpenAI. The value surfaces only here.
     public static func key(vendor: String, env: [String: String], configText: String?,
                            keychainOpenAIKey: (() -> String?)?) -> (key: String?, source: String) {
         if let named = Disclosure.configValue(section: "keys", key: vendor, configText: configText) {
-            // An UPPERCASE value still names a variable (what every config
-            // written before plaintext keys did); anything else is the key.
-            let isEnvName = named.lowercased() != named
-                && !named.contains(" ") && !named.contains(":") && !named.contains("/")
-            if let value = isEnvName ? env[named] : named, !value.isEmpty {
-                return (value, isEnvName ? named : "config.toml [keys]")
+            // The same rule as the brain's _ENV_NAME (config.py): a value is
+            // an environment variable name only when it is UPPERCASE with
+            // digits and underscores, so a mixed-case plaintext key
+            // ("sk-IaXoy...") is the key itself, never a variable name.
+            if let value = isEnvName(named) ? env[named] : named, !value.isEmpty {
+                return (value, isEnvName(named) ? named : "config.toml [keys]")
             }
         }
         let usual: [String]
@@ -183,5 +219,12 @@ public struct VoiceConfig: Equatable, Sendable {
             return (key, "Keychain")
         }
         return (nil, "none")
+    }
+
+    /// An environment variable name, by the brain's rule: an uppercase
+    /// letter, then uppercase letters, digits and underscores.
+    public static func isEnvName(_ value: String) -> Bool {
+        guard let first = value.first, first.isUppercase, first.isLetter else { return false }
+        return value.dropFirst().allSatisfy { $0.isUppercase || $0.isNumber || $0 == "_" }
     }
 }

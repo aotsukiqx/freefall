@@ -45,14 +45,16 @@ enum Connect {
         case "system": cfg.speech = SpeechSettings(enabled: true, engine: .system)
         case "openai":
             cfg.speech = SpeechSettings(enabled: true, engine: .openai)
-            // The brain's config file can name an OpenAI-compatible service
-            // for spoken replies (item 163); the default is the company's API.
-            let vc = VoiceConfig(configText: nil, env: ProcessInfo.processInfo.environment,
+            // The brain's config file can name the spoken-replies service
+            // (item 163): used as named, an OpenAI-compatible server without
+            // a key keyless; a configured service that cannot be used falls
+            // back to the on-device voice, never to OpenAI behind the file.
+            let vc = VoiceConfig(configText: VoiceConfig.defaultConfigText(),
+                                 env: ProcessInfo.processInfo.environment,
                                  keychainOpenAIKey: { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] })
-            if let tts = vc.tts, tts.available, let key = tts.key {
-                cfg.speechEndpoint = SpeechEndpoint(baseURL: tts.baseURL, model: tts.model, voice: vc.voice, key: key)
-            } else {
-                cfg.speechEndpoint = SpeechEndpoint(key: ProcessInfo.processInfo.environment["OPENAI_API_KEY"])
+            let shape = vc.speechEndpoint(openAIKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"])
+            if case .configured(let baseURL, let model, let voice, let key, let keyless) = shape {
+                cfg.speechEndpoint = SpeechEndpoint(baseURL: baseURL, model: model, voice: voice, key: key, keyless: keyless)
             }
         case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
         }

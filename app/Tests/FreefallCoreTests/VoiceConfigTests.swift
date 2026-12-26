@@ -132,6 +132,50 @@ import Testing
         #expect(VoiceConfig.voice("echo") == "echo")
     }
 
+    /// The same _ENV_NAME rule as the brain (config.py): only an UPPERCASE
+    /// name reads the environment; a mixed-case value is the key itself.
+    @Test func aMixedCaseKeysValueIsTheKeyNotAnEnvName() throws {
+        #expect(VoiceConfig.isEnvName("MY_TTS_KEY"))
+        #expect(VoiceConfig.isEnvName("OPENAI_API_KEY"))
+        #expect(!VoiceConfig.isEnvName("sk-IaXoyB2cD3eF4gH5iJ6kL7mN8oP9qR0"))
+        #expect(!VoiceConfig.isEnvName("sk-AbC123"))
+        #expect(!VoiceConfig.isEnvName("my_lower_key_1"))
+        #expect(!VoiceConfig.isEnvName("1ABC"))
+        let vc = VoiceConfig.service("openai-compatible:tts", env: [:],
+                                     configText: "[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n[keys]\nopenai-compatible = \"sk-AbC123defGHI456jkl\"\n")
+        #expect(vc?.key == "sk-AbC123defGHI456jkl" && vc?.keySource == "config.toml [keys]")
+    }
+
+    /// An UPPERCASE name with no value falls through to the usual variables.
+    @Test func anUppercaseNameWithNoValueFallsThrough() throws {
+        let vc = VoiceConfig.service("openai-compatible:tts", env: ["OPENAI_COMPATIBLE_API_KEY": "sk-test-usual"],
+                                     configText: "[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n[keys]\nopenai-compatible = \"MISSING_KEY_NAME\"\n")
+        #expect(vc?.key == "sk-test-usual" && vc?.keySource == "OPENAI_COMPATIBLE_API_KEY")
+    }
+
+    /// The endpoint the app speaks replies with, per configuration.
+    @Test func speechEndpointShapes() throws {
+        let openAIKey = "sk-test-keychain"
+        // Nothing configured: the company's API with the given key (old behaviour).
+        let none = VoiceConfig(configText: nil, env: [:], keychainOpenAIKey: { nil })
+            .speechEndpoint(openAIKey: openAIKey)
+        #expect(none == .configured(baseURL: VoiceConfig.openAIDefaultURL, model: "gpt-4o-mini-tts",
+                                    voice: VoiceConfig.defaultVoice, key: openAIKey, keyless: false))
+        // A keyless openai-compatible server is spoken with keyless.
+        let keyless = VoiceConfig(configText: "tts = \"openai-compatible:m\"\n[base_urls]\nopenai-compatible = \"http://127.0.0.1:8000\"\n",
+                                  env: [:], keychainOpenAIKey: { nil }).speechEndpoint(openAIKey: nil)
+        #expect(keyless == .configured(baseURL: "http://127.0.0.1:8000", model: "m",
+                                       voice: VoiceConfig.defaultVoice, key: nil, keyless: true))
+        // A configured service that cannot be used fails closed: no URL.
+        let broken = VoiceConfig(configText: "tts = \"openai-compatible:m\"\n", env: [:],
+                                 keychainOpenAIKey: { openAIKey }).speechEndpoint(openAIKey: openAIKey)
+        #expect(broken == .configured(baseURL: "", model: "m", voice: VoiceConfig.defaultVoice, key: nil, keyless: false))
+        // openai with no key: also fail-closed (no URL), even with a Keychain key.
+        let openaiNoKey = VoiceConfig(configText: "tts = \"openai:m\"\n", env: [:],
+                                      keychainOpenAIKey: { nil }).speechEndpoint(openAIKey: nil)
+        #expect(openaiNoKey == .configured(baseURL: "", model: "m", voice: VoiceConfig.defaultVoice, key: nil, keyless: false))
+    }
+
     @Test func sttFromTheConfigDrivesTheCloudRow() throws {
         let toml = """
             stt = "openai-compatible:whisper-1"

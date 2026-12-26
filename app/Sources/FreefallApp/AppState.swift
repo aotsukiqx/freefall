@@ -304,16 +304,17 @@ final class AppState: ObservableObject {
         return try? String(contentsOf: config, encoding: .utf8)
     }
 
-    /// The cloud voice endpoint these settings speak with: the config file's
-    /// service when it is available, else the company's own API with the
-    /// Keychain key (a service without a key falls back there).
+    /// The cloud voice endpoint these settings speak with (`VoiceConfig`
+    /// decides: nothing configured -> the company's own API with the
+    /// Keychain key as before; a configured service used as named; a
+    /// configured service that cannot be used fails closed to the
+    /// on-device voice, never to OpenAI behind the user's config).
     var speechEndpoint: SpeechEndpoint {
-        let vc = voiceConfig()
-        if let cloud = vc.tts, cloud.available, let key = cloud.key {
-            return SpeechEndpoint(baseURL: cloud.baseURL, model: cloud.model,
-                                  voice: cloud.available ? vc.voice : VoiceConfig.defaultVoice, key: key)
+        let endpoint = voiceConfig().speechEndpoint(openAIKey: KeychainStore.read(account: "OPENAI_API_KEY"))
+        switch endpoint {
+        case .configured(let baseURL, let model, let voice, let key, let keyless):
+            return SpeechEndpoint(baseURL: baseURL, model: model, voice: voice, key: key, keyless: keyless)
         }
-        return SpeechEndpoint(key: KeychainStore.read(account: "OPENAI_API_KEY"))
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -655,17 +656,28 @@ final class AppState: ObservableObject {
         return tts.name
     }
 
-    /// The spoken-replies note under the segments, when the config file
-    /// changed who gets the replies; nil keeps the old OpenAI copy. A
-    /// loopback server is named as "on this Mac" (the replies stay here).
+    /// The spoken-replies note under the segments. nil keeps the old OpenAI
+    /// copy: nothing configured at the company's own API. A configured
+    /// service is named as where the replies really go (a loopback server as
+    /// "on this Mac"); an unusable one says why and that replies fall back
+    /// to this Mac's voice, never that they go to OpenAI.
     var replyVoiceCloudNote: String? {
-        guard voiceEngine == .openai, let tts = voiceConfig().tts, tts.available else { return nil }
+        guard voiceEngine == .openai, let tts = voiceConfig().tts else { return nil }
+        guard tts.available else {
+            return "config.toml names \(tts.vendor == .openai ? "openai" : "openai-compatible") for spoken replies, but it is not usable: \(tts.unavailableReason ?? "no reason given"). Replies are spoken on this Mac until it is fixed."
+        }
         let base = tts.baseURL.trimmingCharacters(in: .whitespaces)
         guard base != VoiceConfig.openAIDefaultURL, tts.host.isEmpty == false else { return nil }
         let where_ = Disclosure.isLoopback(host: tts.hostname)
             ? "the OpenAI-compatible server on this Mac (\(tts.host))"
             : "the OpenAI-compatible server at \(tts.host)"
-        let key = tts.key == nil ? "without a key" : "with the key from config.toml"
+        let key: String
+        switch tts.keySource {
+        case "none": key = "without a key"
+        case "Keychain": key = "with your saved OpenAI key"
+        case "config.toml [keys]": key = "with the key from config.toml"
+        default: key = "with the key from \(tts.keySource)"
+        }
         return "Each reply's text goes to \(where_), \(key)."
     }
     /// True only when the connected brain reported that the voice stays on

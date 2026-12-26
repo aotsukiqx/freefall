@@ -47,6 +47,8 @@ public struct SpeechSettings: Equatable, Sendable {
 /// default, or the OpenAI-compatible service the brain's config file names
 /// (`tts`, `[base_urls]`, `[keys]` in ~/.config/freefall/config.toml).
 public struct SpeechEndpoint: Equatable, Sendable {
+    /// The company's own API: it always needs a key, so `speechEndpoint`
+    /// builds it with `key:` and never with `keyless:`.
     public static let openAI = SpeechEndpoint(baseURL: VoiceConfig.openAIDefaultURL, key: nil)
 
     /// The base URL; "/audio/speech" is joined after "/v1" is normalized.
@@ -54,14 +56,25 @@ public struct SpeechEndpoint: Equatable, Sendable {
     public let model: String
     public let voice: String
     public let key: String?
+    /// A server that runs without a key (a local OpenAI-compatible one):
+    /// no Authorization header is sent. Only a base URL the config file
+    /// names may be keyless; the company's own API may not.
+    public let keyless: Bool
 
-    /// nil when the key is empty after trimming (the on-device voice speaks).
+    /// The key, or nil for a keyless server. Whitespace is an absent key.
     public init(baseURL: String = VoiceConfig.openAIDefaultURL, model: String = "gpt-4o-mini-tts",
-                voice: String = VoiceConfig.defaultVoice, key: String?) {
+                voice: String = VoiceConfig.defaultVoice, key: String?, keyless: Bool = false) {
         self.baseURL = baseURL
         self.model = model
         self.voice = voice
-        self.key = key?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : key
+        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.key = (trimmed?.isEmpty ?? true) ? nil : key
+        self.keyless = keyless && self.key == nil
+    }
+
+    /// A configured OpenAI-compatible server that runs without a key.
+    public static func keyless(_ baseURL: String, model: String, voice: String) -> SpeechEndpoint {
+        SpeechEndpoint(baseURL: baseURL, model: model, voice: voice, key: nil, keyless: true)
     }
 
     /// "/v1" joined once, like the brain's Anthropic Messages and audio
@@ -81,21 +94,23 @@ public struct SpeechEndpoint: Equatable, Sendable {
 
 public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
-    /// voice needs a key at `endpoint`; without one the on-device voice speaks.
+    /// voice needs a key at `endpoint` (a keyless server excepted); without
+    /// one the on-device voice speaks.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         make(s, endpoint: SpeechEndpoint(key: openAIKey()))
     }
 
     /// The engine for these settings at `endpoint`, or nil when voice is off.
-    /// An endpoint without a key, or one that cannot name its URL, speaks on
-    /// this Mac instead.
+    /// An endpoint with neither key nor keyless, or one that cannot name its
+    /// URL, speaks on this Mac instead.
     public static func make(_ s: SpeechSettings, endpoint: SpeechEndpoint) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
-        if s.engine == .openai, let key = endpoint.key, endpoint.url != nil {
+        let hasCloud = endpoint.key != nil || endpoint.keyless
+        if s.engine == .openai, hasCloud, let url = endpoint.url {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? endpoint.voice
-            return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local,
-                                endpoint: endpoint.url!, model: endpoint.model)
+            return OpenAISpeech(keyless: endpoint.keyless, key: endpoint.key, voice: voice, rate: s.rate,
+                                fallback: local, endpoint: url, model: endpoint.model)
         }
         return local
     }
@@ -164,6 +179,8 @@ public final class OpenAISpeech: SpeechEngine {
     public typealias Fetch = (URLRequest) -> AsyncThrowingStream<Data, Error>
 
     let key: String
+    /// A server that runs without a key: no Authorization header is sent.
+    let keyless: Bool
     let voice: String
     let speed: Double
     let sink: PCMSink
@@ -188,16 +205,18 @@ public final class OpenAISpeech: SpeechEngine {
 
     public convenience init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
                             fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
-        self.init(key: key, voice: voice, rate: rate, sink: sink, fallback: fallback, endpoint: Self.endpoint, model: Self.model,
-                  fetch: fetch)
+        self.init(keyless: false, key: key, voice: voice, rate: rate, sink: sink, fallback: fallback,
+                  endpoint: Self.endpoint, model: Self.model, fetch: fetch)
     }
 
     /// A configured OpenAI-compatible service: its own base URL (with /v1
-    /// joined once before /audio/speech) and model.
-    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
-                fallback: SpeechEngine? = nil, endpoint: URL, model: String = OpenAISpeech.model,
-                fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
-        self.key = key
+    /// joined once before /audio/speech) and model. `keyless: true` is a
+    /// server that runs without a key; no Authorization header is sent.
+    public init(keyless: Bool = false, key: String? = nil, voice: String = "alloy", rate: Double = 0.5,
+                sink: PCMSink = VoicePlayer(), fallback: SpeechEngine? = nil, endpoint: URL,
+                model: String = OpenAISpeech.model, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+        self.key = key ?? ""
+        self.keyless = keyless
         self.voice = voice
         // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
@@ -212,7 +231,9 @@ public final class OpenAISpeech: SpeechEngine {
         var r = URLRequest(url: endpoint)
         r.httpMethod = "POST"
         r.timeoutInterval = 20
-        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        if !keyless {
+            r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = ["model": model, "input": text, "voice": voice, "response_format": "pcm",
                                    "speed": (speed * 100).rounded() / 100]
